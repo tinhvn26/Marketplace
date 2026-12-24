@@ -31,6 +31,10 @@ export default defineConfig({
   test: {
     globals: true,
     root: './',
+    // Dropping a test database waits for a disk checkpoint, slow when files run in parallel.
+    hookTimeout: 60_000,
+    // Sign-in tests hash many passwords: over the default 5s when the CPU is busy.
+    testTimeout: 30_000,
     include: ['**/*.e2e-spec.ts'],
   },
 });

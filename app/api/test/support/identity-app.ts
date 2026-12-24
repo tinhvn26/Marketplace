@@ -1,26 +1,20 @@
 import 'reflect-metadata';
-import { ValidationPipe } from '@nestjs/common';
 import type { Type } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
 import request from 'supertest';
 import { vi } from 'vitest';
 import { IdentityModule } from '../../src/modules/identity/identity.module.js';
 import { PrismaService } from '../../src/platform/database/prisma.service.js';
+import { globalPipes } from '../../src/platform/http/global-pipes.js';
+import { createTestDatabase } from './database.js';
 
 export const TEST_PASSWORD = 'IdentityTestPassword123!';
 export const TEST_ACCESS_SECRET =
   'identity-test-access-secret-at-least-32-bytes';
 
 export async function createIdentityTestApp(imports: Type<unknown>[] = []) {
-  const directory = await mkdtemp(join(tmpdir(), 'marketplate-identity-e2e-'));
-  vi.stubEnv(
-    'DATABASE_URL',
-    `file:${join(directory, 'test.db').replaceAll('\\', '/')}`,
-  );
+  const database = await createTestDatabase();
+  vi.stubEnv('DATABASE_URL', database.url);
   vi.stubEnv('JWT_ACCESS_SECRET', TEST_ACCESS_SECRET);
   vi.stubEnv(
     'JWT_REFRESH_SECRET',
@@ -30,36 +24,11 @@ export async function createIdentityTestApp(imports: Type<unknown>[] = []) {
   vi.stubEnv('IDENTITY_PUBLIC_APP_URL', '');
   vi.stubEnv('NODE_ENV', 'test');
 
-  const connection = await new PrismaBetterSqlite3({
-    url: process.env.DATABASE_URL!,
-  }).connect();
-  try {
-    const migrations = new URL('../../prisma/migrations/', import.meta.url);
-    for (const entry of (await readdir(migrations, { withFileTypes: true }))
-      .filter((item) => item.isDirectory())
-      .sort((a, b) => a.name.localeCompare(b.name))) {
-      await connection.executeScript(
-        await readFile(
-          new URL(`${entry.name}/migration.sql`, migrations),
-          'utf8',
-        ),
-      );
-    }
-  } finally {
-    await connection.dispose();
-  }
-
   const module = await Test.createTestingModule({
     imports: [IdentityModule, ...imports],
   }).compile();
   const app = module.createNestApplication();
-  app.useGlobalPipes(
-    new ValidationPipe({
-      transform: true,
-      whitelist: true,
-      forbidNonWhitelisted: true,
-    }),
-  );
+  app.useGlobalPipes(...globalPipes());
   await app.init();
   const prisma = app.get(PrismaService);
   const http = () => request(app.getHttpServer());
@@ -67,6 +36,7 @@ export async function createIdentityTestApp(imports: Type<unknown>[] = []) {
   return {
     app,
     prisma,
+    database,
     http,
     async register(email: string, fullName = 'Identity User') {
       const response = await http()
@@ -95,6 +65,7 @@ export async function createIdentityTestApp(imports: Type<unknown>[] = []) {
       };
     },
     async reset() {
+      await prisma.cartItem.deleteMany();
       await prisma.orderReview.deleteMany();
       await prisma.orderLine.deleteMany();
       await prisma.order.deleteMany();
@@ -122,17 +93,7 @@ export async function createIdentityTestApp(imports: Type<unknown>[] = []) {
     async close() {
       await app.close();
       vi.unstubAllEnvs();
-      const target = resolve(directory);
-      const allowed = resolve(tmpdir()) + sep;
-      if (
-        !target.startsWith(allowed) ||
-        !target.includes('marketplate-identity-e2e-')
-      ) {
-        throw new Error(
-          'Refusing to remove a directory outside the test workspace',
-        );
-      }
-      await rm(target, { recursive: true, force: true });
+      await database.drop();
     },
   };
 }
