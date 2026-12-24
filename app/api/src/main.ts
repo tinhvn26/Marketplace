@@ -1,8 +1,8 @@
-import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule, ObserveInstrument } from './app.module.js';
 import { trustProxySetting } from './config/app.config.js';
+import { globalPipes } from './platform/http/global-pipes.js';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(
@@ -14,13 +14,7 @@ async function bootstrap(): Promise<void> {
 
   app.set('trust proxy', trustProxySetting());
 
-  app.useGlobalPipes(
-    new ValidationPipe({
-      transform: true,
-      whitelist: true,
-      forbidNonWhitelisted: true,
-    }),
-  );
+  app.useGlobalPipes(...globalPipes());
 
   app.enableShutdownHooks();
 
