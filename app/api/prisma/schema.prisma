@@ -4,7 +4,7 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
 }
 
 model User {
@@ -27,6 +27,7 @@ model User {
   orderCheckouts  OrderCheckout[]
   orders          Order[]
   orderReviews    OrderReview[]
+  cartItems       CartItem[]
 
   @@index([deletedAt])
   @@index([role, status, deletedAt])
@@ -163,6 +164,7 @@ model CatalogVariant {
   product     CatalogProduct   @relation(fields: [productId], references: [id], onDelete: Cascade)
   stocks      InventoryStock[]
   orderLines  OrderLine[]
+  cartItems   CartItem[]
 
   @@index([productId, isActive])
 }
@@ -395,6 +397,18 @@ model OrderLine {
 
   @@unique([orderId, variantId])
   @@unique([orderId, position])
+}
+
+model CartItem {
+  userId               String
+  variantId            String
+  quantity             Int
+  addedUnitPriceAmount Int
+  createdAt            DateTime       @default(now())
+  user                 User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  variant              CatalogVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@id([userId, variantId])
 }
 
 model OrderReview {
