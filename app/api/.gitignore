@@ -26,6 +26,8 @@ lerna-debug.log*
 /prisma/*.db-*
 /dev.db
 /dev.db-*
+/demo.db
+/demo.db-*
 
 # IDEs and editors
 /.idea
@@ -56,6 +58,7 @@ lerna-debug.log*
 
 # Runtime data
 /var/media/
+/var/demo-media/
 pids
 *.pid
 *.seed

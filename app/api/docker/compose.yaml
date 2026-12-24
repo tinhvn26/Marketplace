@@ -1,0 +1,28 @@
+name: marketplace-dev
+
+# Local PostgreSQL for development and tests: `npm run db:up` in app/api.
+# Kept in its own folder: Compose reads the .env next to this file, and app/api/.env is the API's.
+# Port 5433 on the host, so it does not clash with a PostgreSQL installed on the machine.
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: marketplace
+    # Test files run in parallel, each with its own database and connection pool.
+    command: ["postgres", "-c", "max_connections=300"]
+    # Over TCP: during first-run setup the image's temporary server only listens on a socket.
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+
+volumes:
+  postgres-data:
