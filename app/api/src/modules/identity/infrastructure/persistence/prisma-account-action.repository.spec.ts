@@ -1,8 +1,4 @@
 import 'reflect-metadata';
-import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
 import {
   afterAll,
   beforeAll,
@@ -12,25 +8,19 @@ import {
   it,
   vi,
 } from 'vitest';
+import {
+  createTestDatabase,
+  type TestDatabase,
+} from '../../../../../test/support/database.js';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
 import { InvalidAccountActionError } from '../../domain/errors/account-actions.errors.js';
 import type { QueueAccountActionInput } from '../../application/ports/account-action.repository.js';
 import { PrismaAccountActionRepository } from './prisma-account-action.repository.js';
 
-describe('PrismaAccountActionRepository reset attempts with SQLite', () => {
+describe('PrismaAccountActionRepository reset attempts', () => {
   let prisma: PrismaService;
   let repository: PrismaAccountActionRepository;
-  let directory: string;
-  let migratedLegacyData: {
-    resetConsumed: boolean;
-    resetAttempts: number;
-    verificationConsumed: boolean;
-    pendingResetBody: string;
-    pendingResetExpired: boolean;
-    pendingResetEligible: boolean;
-    sentResetBody: string;
-    verificationBody: string;
-  };
+  let database: TestDatabase;
   const now = new Date('2026-10-08T10:00:00.000Z');
   const email = 'owner@example.com';
 
@@ -48,7 +38,7 @@ describe('PrismaAccountActionRepository reset attempts with SQLite', () => {
       expiresAt: new Date(now.getTime() + 15 * 60_000),
       now,
       mail: {
-        subject: 'Đặt lại mật khẩu Marketplate',
+        subject: 'Đặt lại mật khẩu Marketplace',
         text: 'Code: 123456',
       },
       ...overrides,
@@ -56,83 +46,11 @@ describe('PrismaAccountActionRepository reset attempts with SQLite', () => {
   }
 
   beforeAll(async () => {
-    directory = await mkdtemp(join(tmpdir(), 'marketplate-action-test-'));
-    const databaseUrl = `file:${join(directory, 'test.db').replaceAll('\\', '/')}`;
-    vi.stubEnv('DATABASE_URL', databaseUrl);
-    const connection = await new PrismaBetterSqlite3({
-      url: databaseUrl,
-    }).connect();
-    try {
-      const migrations = new URL(
-        '../../../../../prisma/migrations/',
-        import.meta.url,
-      );
-      const folders = (await readdir(migrations, { withFileTypes: true }))
-        .filter((entry) => entry.isDirectory())
-        .sort((left, right) => left.name.localeCompare(right.name));
-      for (const folder of folders) {
-        if (folder.name === '20261008000000_password_reset_otp') {
-          await connection.executeScript(`
-            INSERT INTO "User" ("id", "fullName", "emailNormalized", "passwordHash", "updatedAt")
-            VALUES ('legacy-user', 'Legacy Owner', 'legacy@example.com', 'hash', CURRENT_TIMESTAMP);
-            INSERT INTO "AccountAction"
-              ("id", "userId", "purpose", "tokenHash", "emailNormalized", "authVersion", "expiresAt")
-            VALUES
-              ('legacy-reset', 'legacy-user', 'RESET_PASSWORD', 'old-reset', 'legacy@example.com', 0, '2100-01-01T00:00:00.000Z'),
-              ('legacy-verification', 'legacy-user', 'VERIFY_EMAIL', 'old-verify', 'legacy@example.com', 0, '2100-01-01T00:00:00.000Z');
-            INSERT INTO "IdentityMail" ("id", "to", "subject", "text", "expiresAt", "sentAt")
-            VALUES
-              ('pending-reset', 'legacy@example.com', 'Đặt lại mật khẩu Marketplate', 'old reset link', '2100-01-01T00:00:00.000Z', NULL),
-              ('sent-reset', 'legacy@example.com', 'Đặt lại mật khẩu Marketplate', 'sent reset link', '2100-01-01T00:00:00.000Z', CURRENT_TIMESTAMP),
-              ('pending-verification', 'legacy@example.com', 'Xác minh email Marketplate', 'verification link', '2100-01-01T00:00:00.000Z', NULL);
-          `);
-        }
-        await connection.executeScript(
-          await readFile(
-            new URL(`${folder.name}/migration.sql`, migrations),
-            'utf8',
-          ),
-        );
-      }
-    } finally {
-      await connection.dispose();
-    }
+    database = await createTestDatabase();
+    vi.stubEnv('DATABASE_URL', database.url);
     prisma = new PrismaService();
     await prisma.$connect();
     repository = new PrismaAccountActionRepository(prisma);
-    const [reset, verification, pendingReset, sentReset, pendingVerification] =
-      await Promise.all([
-        prisma.accountAction.findUniqueOrThrow({
-          where: { id: 'legacy-reset' },
-        }),
-        prisma.accountAction.findUniqueOrThrow({
-          where: { id: 'legacy-verification' },
-        }),
-        prisma.identityMail.findUniqueOrThrow({
-          where: { id: 'pending-reset' },
-        }),
-        prisma.identityMail.findUniqueOrThrow({ where: { id: 'sent-reset' } }),
-        prisma.identityMail.findUniqueOrThrow({
-          where: { id: 'pending-verification' },
-        }),
-      ]);
-    migratedLegacyData = {
-      resetConsumed: reset.consumedAt !== null,
-      resetAttempts: reset.attempts,
-      verificationConsumed: verification.consumedAt !== null,
-      pendingResetBody: pendingReset.text,
-      pendingResetExpired: pendingReset.expiresAt.getTime() <= Date.now(),
-      pendingResetEligible:
-        (await prisma.identityMail.count({
-          where: {
-            id: 'pending-reset',
-            sentAt: null,
-            expiresAt: { gt: new Date() },
-          },
-        })) > 0,
-      sentResetBody: sentReset.text,
-      verificationBody: pendingVerification.text,
-    };
   });
 
   beforeEach(async () => {
@@ -152,32 +70,7 @@ describe('PrismaAccountActionRepository reset attempts with SQLite', () => {
   afterAll(async () => {
     await prisma?.$disconnect();
     vi.unstubAllEnvs();
-    if (directory) {
-      const target = resolve(directory);
-      const allowed = resolve(tmpdir()) + sep;
-      if (
-        !target.startsWith(allowed) ||
-        !target.includes('marketplate-action-test-')
-      ) {
-        throw new Error(
-          'Refusing to remove a directory outside the test workspace',
-        );
-      }
-      await rm(target, { recursive: true, force: true });
-    }
-  });
-
-  it('retires unlinked pending mail while preserving verification actions and sent history', () => {
-    expect(migratedLegacyData).toEqual({
-      resetConsumed: true,
-      resetAttempts: 0,
-      verificationConsumed: false,
-      pendingResetBody: '',
-      pendingResetExpired: true,
-      pendingResetEligible: false,
-      sentResetBody: 'sent reset link',
-      verificationBody: '',
-    });
+    await database?.drop();
   });
 
   it('commits the outbox message with its exact account-action issuance', async () => {

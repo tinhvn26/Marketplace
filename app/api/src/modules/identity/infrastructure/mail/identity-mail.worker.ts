@@ -3,14 +3,21 @@ import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import type { ConfigType } from '@nestjs/config';
 import { MailError, MailSmtpError } from '@nestjs/mail';
 import identityMailConfig from '../../../../config/identity-mail.config.js';
-import type { Prisma } from '../../../../platform/database/generated/client.js';
+import type {
+  AccountAction,
+  Prisma,
+  User,
+} from '../../../../platform/database/generated/client.js';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
 import { IDENTITY_MAILER } from '../../application/ports/identity-mailer.js';
 import type { IdentityMailer } from '../../application/ports/identity-mailer.js';
 import {
   hasPasswordResetAttempts,
   isAccountActionAvailable,
+  isEmailChangeNotice,
 } from '../../domain/policies/account-action.policy.js';
+
+type ActionWithUser = AccountAction & { user: User };
 
 @Injectable()
 export class IdentityMailWorker implements OnModuleInit, OnModuleDestroy {
@@ -107,19 +114,15 @@ export class IdentityMailWorker implements OnModuleInit, OnModuleDestroy {
         });
         continue;
       }
-      const purpose = message.action?.purpose;
       if (
         message.sentAt !== null ||
         message.text === '' ||
         message.expiresAt.getTime() <= checkedAt.getTime() ||
         message.availableAt.getTime() > checkedAt.getTime() ||
-        (purpose !== 'VERIFY_EMAIL' &&
-          purpose !== 'RESET_PASSWORD' &&
-          purpose !== 'CHANGE_EMAIL') ||
-        !isAccountActionAvailable(message.action, purpose, checkedAt) ||
-        message.to !== message.action.emailNormalized ||
-        (purpose === 'RESET_PASSWORD' &&
-          !hasPasswordResetAttempts(message.action.attempts))
+        !(
+          isEmailChangeNotice(message, message.action) ||
+          isDeliverable(message, checkedAt)
+        )
       ) {
         await this.retire(candidate.id, lockedUntil, checkedAt);
         continue;
@@ -186,6 +189,22 @@ export class IdentityMailWorker implements OnModuleInit, OnModuleDestroy {
       },
     });
   }
+}
+
+/** Whether the code or link in the mail still works, and the mail goes to the address it was made for. */
+function isDeliverable(
+  { to, action }: { to: string; action: ActionWithUser | null },
+  now: Date,
+): boolean {
+  const purpose = action?.purpose;
+  return (
+    (purpose === 'VERIFY_EMAIL' ||
+      purpose === 'RESET_PASSWORD' ||
+      purpose === 'CHANGE_EMAIL') &&
+    isAccountActionAvailable(action, purpose, now) &&
+    to === action.emailNormalized &&
+    (purpose !== 'RESET_PASSWORD' || hasPasswordResetAttempts(action.attempts))
+  );
 }
 
 // Name and codes only: SMTP error messages can carry recipient addresses.

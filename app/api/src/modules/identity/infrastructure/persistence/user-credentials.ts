@@ -1,4 +1,4 @@
-import type { Prisma } from '../../../../platform/database/generated/client.js';
+import { Prisma } from '../../../../platform/database/generated/client.js';
 
 export async function revokeUserCredentials(
   tx: Prisma.TransactionClient,
@@ -14,17 +14,27 @@ export async function revokeUserCredentials(
     },
     data: { revokedAt: now },
   });
-  await tx.identityMail.updateMany({
-    where: { sentAt: null, action: { is: { userId } } },
-    data: {
-      text: '',
-      expiresAt: now,
-      lockedUntil: null,
-      lastError: 'ACCOUNT_ACTION_UNAVAILABLE',
-    },
-  });
+  await retireActionMail(tx, Prisma.sql`a."userId" = ${userId}`, now);
   await tx.accountAction.updateMany({
     where: { userId, consumedAt: null },
     data: { consumedAt: now },
   });
+}
+
+/**
+ * Erases unsent mails that carry the code or link of an action. Those go to the
+ * action's own address; a warning to the old address must still be delivered.
+ */
+export async function retireActionMail(
+  tx: Prisma.TransactionClient,
+  action: Prisma.Sql,
+  now: Date,
+): Promise<void> {
+  await tx.$executeRaw`
+    UPDATE "IdentityMail" AS m
+    SET "text" = '', "expiresAt" = ${now.toISOString()}::timestamp, "lockedUntil" = NULL,
+        "lastError" = 'ACCOUNT_ACTION_UNAVAILABLE'
+    FROM "AccountAction" AS a
+    WHERE a."id" = m."actionId" AND m."to" = a."emailNormalized" AND m."sentAt" IS NULL AND ${action}
+  `;
 }

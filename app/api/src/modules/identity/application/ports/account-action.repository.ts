@@ -14,6 +14,7 @@ export interface QueueAccountActionInput {
   expiresAt: Date;
   now: Date;
   mail: { subject: string; text: string };
+  notice?: { subject: string; text: string; expiresAt: Date };
 }
 
 export interface AccountActionRepository {

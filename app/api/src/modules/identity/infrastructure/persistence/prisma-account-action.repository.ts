@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import type {
-  AccountAction,
+import {
   Prisma,
-  User,
+  type AccountAction,
+  type User,
 } from '../../../../platform/database/generated/client.js';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
-import { revokeUserCredentials } from './user-credentials.js';
+import { retireActionMail, revokeUserCredentials } from './user-credentials.js';
 import { EmailAlreadyExistsError } from '../../domain/errors/auth.errors.js';
 import type {
   AccountActionPurpose,
@@ -70,12 +70,9 @@ export class PrismaAccountActionRepository implements AccountActionRepository {
       });
       if (recentRequest) return false;
 
-      await this.retirePendingMail(
+      await retireActionMail(
         tx,
-        {
-          userId: input.userId,
-          purpose: input.purpose,
-        },
+        Prisma.sql`a."userId" = ${input.userId} AND a."purpose" = ${input.purpose}`,
         input.now,
       );
       await tx.accountAction.updateMany({
@@ -110,6 +107,18 @@ export class PrismaAccountActionRepository implements AccountActionRepository {
           expiresAt: input.expiresAt,
         },
       });
+      if (input.notice) {
+        await tx.identityMail.create({
+          data: {
+            ...input.notice,
+            id: randomUUID(),
+            actionId,
+            to: input.expectedEmailNormalized,
+            createdAt: input.now,
+            availableAt: input.now,
+          },
+        });
+      }
       return true;
     });
   }
@@ -266,7 +275,7 @@ export class PrismaAccountActionRepository implements AccountActionRepository {
       data: { consumedAt: now },
     });
     if (claimed.count !== 1) throw new InvalidAccountActionError();
-    await this.retirePendingMail(tx, { id: action.id }, now);
+    await retireActionMail(tx, Prisma.sql`a."id" = ${action.id}`, now);
     return action;
   }
 
@@ -277,21 +286,5 @@ export class PrismaAccountActionRepository implements AccountActionRepository {
       deletedAt: null,
       authVersion: action.authVersion,
     };
-  }
-
-  private async retirePendingMail(
-    tx: Prisma.TransactionClient,
-    action: Prisma.AccountActionWhereInput,
-    now: Date,
-  ): Promise<void> {
-    await tx.identityMail.updateMany({
-      where: { sentAt: null, action: { is: action } },
-      data: {
-        text: '',
-        expiresAt: now,
-        lockedUntil: null,
-        lastError: 'ACCOUNT_ACTION_UNAVAILABLE',
-      },
-    });
   }
 }
