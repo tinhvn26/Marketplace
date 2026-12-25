@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { setTimeout as delay } from 'node:timers/promises';
+import { isWriteConflict } from '../../../../platform/database/write-conflict.js';
 import type { Prisma } from '../../../../platform/database/generated/client.js';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
 import {
@@ -97,7 +97,7 @@ export class PrismaShopRepository extends PrismaShopStore implements ShopReposit
       ...(query.status && { status: query.status }),
       ...(query.q && {
         OR: [
-          { name: { contains: query.q } },
+          { name: { contains: query.q, mode: 'insensitive' } },
           { slug: { contains: query.q.toLowerCase() } },
         ],
       }),
@@ -143,37 +143,20 @@ export class PrismaShopRepository extends PrismaShopStore implements ShopReposit
   }
 
   async transaction<T>(actorId: string, work: (store: ShopStore) => Promise<T>): Promise<T> {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.prisma.$transaction(async (tx) => {
-          await lockAccount(tx, actorId);
-          return work(new PrismaShopStore(tx));
-        });
-      } catch (error) {
-        const record = (value: unknown): Record<string, unknown> | undefined =>
-          typeof value === 'object' && value !== null
-            ? (value as Record<string, unknown>)
-            : undefined;
-        const code = record(error)?.code;
-        const cause = record(
-          record(record(error)?.meta)?.driverAdapterError,
-        )?.cause;
-        const sqliteCode = record(cause)?.originalCode;
-        if (sqliteCode === 'SQLITE_BUSY' || sqliteCode === 'SQLITE_LOCKED') {
-          if (attempt < 2) {
-            await delay(0);
-            continue;
-          }
-          throw new ShopConflictError(
-            'Hệ thống cửa hàng đang bận; hãy thử lại',
-          );
-        }
-        if (code === 'P2002')
-          throw new ShopConflictError('Slug cửa hàng đã được sử dụng');
-        if (code === 'P2003')
-          throw new ShopAccessDeniedError('Cần chủ cửa hàng đang hoạt động');
-        throw error;
-      }
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await lockAccount(tx, actorId);
+        return work(new PrismaShopStore(tx));
+      });
+    } catch (error) {
+      if (isWriteConflict(error))
+        throw new ShopConflictError('Hệ thống cửa hàng đang bận; hãy thử lại');
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code === 'P2002')
+        throw new ShopConflictError('Slug cửa hàng đã được sử dụng');
+      if (code === 'P2003')
+        throw new ShopAccessDeniedError('Cần chủ cửa hàng đang hoạt động');
+      throw error;
     }
   }
 }

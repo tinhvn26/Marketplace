@@ -1,8 +1,4 @@
 import 'reflect-metadata';
-import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
 import {
   afterAll,
   beforeAll,
@@ -12,6 +8,10 @@ import {
   it,
   vi,
 } from 'vitest';
+import {
+  createTestDatabase,
+  type TestDatabase,
+} from '../../../../../test/support/database.js';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
 import { ShopsService } from '../../application/shops.service.js';
 import {
@@ -25,34 +25,14 @@ import { findShopState } from './shop.persistence.js';
 describe('ShopsService on PrismaShopRepository security transactions', () => {
   let prisma: PrismaService;
   let repository: PrismaShopRepository;
-  let directory: string;
+  let database: TestDatabase;
   const actor = { userId: 'owner', role: 'CUSTOMER' as const };
   const administrator = { userId: 'admin', role: 'ADMIN' as const };
   const now = new Date('2026-11-03T03:00:00Z');
 
   beforeAll(async () => {
-    directory = await mkdtemp(join(tmpdir(), 'marketplate-shops-test-'));
-    const url = `file:${join(directory, 'test.db').replaceAll('\\', '/')}`;
-    vi.stubEnv('DATABASE_URL', url);
-    const connection = await new PrismaBetterSqlite3({ url }).connect();
-    try {
-      const migrations = new URL(
-        '../../../../../prisma/migrations/',
-        import.meta.url,
-      );
-      for (const entry of (await readdir(migrations, { withFileTypes: true }))
-        .filter((item) => item.isDirectory())
-        .sort((a, b) => a.name.localeCompare(b.name))) {
-        await connection.executeScript(
-          await readFile(
-            new URL(`${entry.name}/migration.sql`, migrations),
-            'utf8',
-          ),
-        );
-      }
-    } finally {
-      await connection.dispose();
-    }
+    database = await createTestDatabase();
+    vi.stubEnv('DATABASE_URL', database.url);
     prisma = new PrismaService();
     await prisma.$connect();
     repository = new PrismaShopRepository(prisma);
@@ -91,17 +71,7 @@ describe('ShopsService on PrismaShopRepository security transactions', () => {
   afterAll(async () => {
     await prisma?.$disconnect();
     vi.unstubAllEnvs();
-    if (directory) {
-      const target = resolve(directory);
-      if (
-        !target.startsWith(resolve(tmpdir()) + sep) ||
-        !target.includes('marketplate-shops-test-')
-      )
-        throw new Error(
-          'Refusing to remove a directory outside the test workspace',
-        );
-      await rm(target, { recursive: true, force: true });
-    }
+    await database?.drop();
   });
 
   const service = (repo: PrismaShopRepository = repository) =>
