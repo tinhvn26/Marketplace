@@ -1,28 +1,22 @@
 import type { ThrottlerStorage } from '@nestjs/throttler';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
 
-/** Fixed-window counters in SQLite, so limits survive restarts and are shared by every process. */
 export class PrismaRateLimitStore implements ThrottlerStorage {
   private checks = 0;
 
   constructor(private readonly prisma: PrismaService) {}
 
-  // blockDuration is ignored: a client stays blocked until its window resets.
-  async increment(
-    key: string,
-    ttl: number,
-    limit: number,
-  ): ReturnType<ThrottlerStorage['increment']> {
+  async increment(key: string, ttl: number, limit: number): ReturnType<ThrottlerStorage['increment']> {
     const now = BigInt(Date.now());
     const resetAt = now + BigInt(ttl);
     const [bucket] = await this.prisma.$queryRaw<
       Array<{ count: number; resetAt: bigint }>
     >`
-      INSERT INTO "RateLimitBucket" ("key", "count", "resetAt")
+      INSERT INTO "RateLimitBucket" AS b ("key", "count", "resetAt")
       VALUES (${key}, 1, ${resetAt})
       ON CONFLICT ("key") DO UPDATE SET
-        "count" = CASE WHEN "resetAt" <= ${now} THEN 1 ELSE MIN("count" + 1, ${limit + 1}) END,
-        "resetAt" = CASE WHEN "resetAt" <= ${now} THEN ${resetAt} ELSE "resetAt" END
+        "count" = CASE WHEN b."resetAt" <= ${now} THEN 1 ELSE LEAST(b."count" + 1, ${limit + 1}) END,
+        "resetAt" = CASE WHEN b."resetAt" <= ${now} THEN ${resetAt} ELSE b."resetAt" END
       RETURNING "count", "resetAt"
     `;
 

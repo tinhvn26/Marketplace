@@ -1,8 +1,4 @@
 import 'reflect-metadata';
-import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
 import {
   afterAll,
   afterEach,
@@ -13,43 +9,24 @@ import {
   it,
   vi,
 } from 'vitest';
+import {
+  createTestDatabase,
+  type TestDatabase,
+} from '../../../../../test/support/database.js';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
 import { PrismaRateLimitStore } from './prisma-rate-limit.store.js';
 
-describe('PrismaRateLimitStore with SQLite', () => {
+describe('PrismaRateLimitStore', () => {
   let prisma: PrismaService;
   let otherPrisma: PrismaService;
   let store: PrismaRateLimitStore;
   let otherStore: PrismaRateLimitStore;
-  let directory: string;
+  let database: TestDatabase;
   const now = 1_000_000;
 
   beforeAll(async () => {
-    directory = await mkdtemp(join(tmpdir(), 'marketplate-rate-limit-test-'));
-    const databaseUrl = `file:${join(directory, 'test.db').replaceAll('\\', '/')}`;
-    vi.stubEnv('DATABASE_URL', databaseUrl);
-    const connection = await new PrismaBetterSqlite3({
-      url: databaseUrl,
-    }).connect();
-    try {
-      const migrations = new URL(
-        '../../../../../prisma/migrations/',
-        import.meta.url,
-      );
-      const folders = (await readdir(migrations, { withFileTypes: true }))
-        .filter((entry) => entry.isDirectory())
-        .sort((left, right) => left.name.localeCompare(right.name));
-      for (const folder of folders) {
-        await connection.executeScript(
-          await readFile(
-            new URL(`${folder.name}/migration.sql`, migrations),
-            'utf8',
-          ),
-        );
-      }
-    } finally {
-      await connection.dispose();
-    }
+    database = await createTestDatabase();
+    vi.stubEnv('DATABASE_URL', database.url);
     prisma = new PrismaService();
     otherPrisma = new PrismaService();
     await Promise.all([prisma.$connect(), otherPrisma.$connect()]);
@@ -64,18 +41,7 @@ describe('PrismaRateLimitStore with SQLite', () => {
   afterAll(async () => {
     await Promise.all([prisma?.$disconnect(), otherPrisma?.$disconnect()]);
     vi.unstubAllEnvs();
-    if (directory) {
-      const target = resolve(directory);
-      if (
-        !target.startsWith(resolve(tmpdir()) + sep) ||
-        !target.includes('marketplate-rate-limit-test-')
-      ) {
-        throw new Error(
-          'Refusing to remove a directory outside the test workspace',
-        );
-      }
-      await rm(target, { recursive: true, force: true });
-    }
+    await database?.drop();
   });
 
   const consume = (target: PrismaRateLimitStore, key = 'login:client') =>
