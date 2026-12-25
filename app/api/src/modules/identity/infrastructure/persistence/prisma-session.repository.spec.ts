@@ -1,8 +1,4 @@
 import 'reflect-metadata';
-import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import {
   afterAll,
   beforeAll,
@@ -12,14 +8,18 @@ import {
   it,
   vi,
 } from 'vitest';
+import {
+  createTestDatabase,
+  type TestDatabase,
+} from '../../../../../test/support/database.js';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
 import type { AuthSession } from '../../application/ports/session.repository.js';
 import { PrismaSessionRepository } from './prisma-session.repository.js';
 
-describe('PrismaSessionRepository with SQLite', () => {
+describe('PrismaSessionRepository', () => {
   let prisma: PrismaService;
   let repository: PrismaSessionRepository;
-  let directory: string;
+  let database: TestDatabase;
   const now = new Date();
 
   function session(
@@ -40,31 +40,8 @@ describe('PrismaSessionRepository with SQLite', () => {
   }
 
   beforeAll(async () => {
-    directory = await mkdtemp(join(tmpdir(), 'marketplate-session-test-'));
-    const databaseUrl = `file:${join(directory, 'test.db').replaceAll('\\', '/')}`;
-    vi.stubEnv('DATABASE_URL', databaseUrl);
-    const connection = await new PrismaBetterSqlite3({
-      url: databaseUrl,
-    }).connect();
-    try {
-      const migrations = new URL(
-        '../../../../../prisma/migrations/',
-        import.meta.url,
-      );
-      const folders = (await readdir(migrations, { withFileTypes: true }))
-        .filter((entry) => entry.isDirectory())
-        .sort((left, right) => left.name.localeCompare(right.name));
-      for (const folder of folders) {
-        await connection.executeScript(
-          await readFile(
-            new URL(`${folder.name}/migration.sql`, migrations),
-            'utf8',
-          ),
-        );
-      }
-    } finally {
-      await connection.dispose();
-    }
+    database = await createTestDatabase();
+    vi.stubEnv('DATABASE_URL', database.url);
     prisma = new PrismaService();
     await prisma.$connect();
     repository = new PrismaSessionRepository(prisma);
@@ -95,7 +72,7 @@ describe('PrismaSessionRepository with SQLite', () => {
   afterAll(async () => {
     await prisma?.$disconnect();
     vi.unstubAllEnvs();
-    if (directory) await rm(directory, { recursive: true, force: true });
+    await database?.drop();
   });
 
   it('creates a session only for the active credential snapshot', async () => {
