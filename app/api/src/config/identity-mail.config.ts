@@ -2,8 +2,8 @@ import { registerAs } from '@nestjs/config';
 
 export default registerAs('identityMail', () => {
   const production = process.env.NODE_ENV === 'production';
-  const mode =
-    process.env.IDENTITY_MAIL_TRANSPORT ?? (production ? 'smtp' : 'outbox');
+  const mode = process.env.IDENTITY_MAIL_TRANSPORT ?? (production ? 'smtp' : 'outbox');
+  
   if (mode !== 'smtp' && mode !== 'outbox') {
     throw new Error('IDENTITY_MAIL_TRANSPORT must be smtp or outbox');
   }
@@ -12,7 +12,7 @@ export default registerAs('identityMail', () => {
   }
 
   const host = process.env.SMTP_HOST?.trim();
-  const from = process.env.SMTP_FROM?.trim();
+  const from = process.env.SMTP_FROM?.trim() || undefined;
   const user = process.env.SMTP_USER;
   const password = process.env.SMTP_PASSWORD;
   const secure = process.env.SMTP_SECURE === 'true';

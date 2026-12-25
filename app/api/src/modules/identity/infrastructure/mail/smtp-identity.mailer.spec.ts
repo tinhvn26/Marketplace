@@ -3,7 +3,7 @@ import type { ConfigType } from '@nestjs/config';
 import { MailModule } from '@nestjs/mail';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { createServer, type Socket } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import identityMailConfig from '../../../../config/identity-mail.config.js';
 import {
   identityMailOptions,
@@ -131,6 +131,7 @@ describe('SmtpIdentityMailer with a local SMTP endpoint', () => {
     await Promise.all(modules.splice(0).map((module) => module.close()));
     await smtp?.close();
     smtp = undefined;
+    vi.unstubAllEnvs();
   });
 
   it('completes the real SMTP exchange and sends the requested envelope and body', async () => {
@@ -194,5 +195,13 @@ describe('SmtpIdentityMailer with a local SMTP endpoint', () => {
         text: 'Test token',
       }),
     ).rejects.toThrow('SMTP delivery is not configured');
+  });
+
+  it('starts in local outbox mode with SMTP_FROM left empty, as in .env.example', async () => {
+    vi.stubEnv('IDENTITY_MAIL_TRANSPORT', 'outbox');
+    vi.stubEnv('SMTP_FROM', '');
+    await expect(createMailer(identityMailConfig())).resolves.toBeInstanceOf(
+      SmtpIdentityMailer,
+    );
   });
 });
