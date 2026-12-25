@@ -629,4 +629,51 @@ describe('Identity authentication and account HTTP flows', () => {
     });
     await test.login(user.email);
   });
+
+  it.each(['owner@example.com', 'nobody@example.com'])(
+    'stops guessing at one account even when every guess comes from a new address: %s',
+    async (email) => {
+      await test.register('owner@example.com');
+      const guess = async (password: string, as = email) => {
+        // What a new address gets: a fresh counter of its own.
+        await test.prisma.rateLimitBucket.deleteMany({
+          where: { key: { not: { startsWith: 'login:' } } },
+        });
+        return test
+          .http()
+          .post('/auth/login')
+          .send({ email: as, password });
+      };
+      for (let i = 0; i < 20; i++)
+        expect((await guess(`wrong-${i}`)).status).toBe(401);
+      const blocked = await guess(TEST_PASSWORD, ` ${email.toUpperCase()} `);
+      expect(blocked.status).toBe(429);
+      expect(blocked.body.code).toBe('TOO_MANY_LOGIN_ATTEMPTS');
+      expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(60);
+      expect(Number(blocked.headers['retry-after'])).toBeLessThanOrEqual(900);
+
+      await test.register('other@example.com');
+      expect((await guess(TEST_PASSWORD, 'other@example.com')).status).toBe(200);
+      const { key } = await test.prisma.rateLimitBucket.findFirstOrThrow({
+        where: { key: { startsWith: 'login:' } },
+      });
+      expect(key).not.toContain('example.com');
+    },
+  );
+
+  it('starts counting again after the right password', async () => {
+    const { email } = await test.register('owner@example.com');
+    for (let i = 0; i < 9; i++)
+      await test
+        .http()
+        .post('/auth/login')
+        .send({ email, password: 'wrong' })
+        .expect(401);
+    await test.login(email);
+    expect(
+      await test.prisma.rateLimitBucket.count({
+        where: { key: { startsWith: 'login:' } },
+      }),
+    ).toBe(0);
+  });
 });

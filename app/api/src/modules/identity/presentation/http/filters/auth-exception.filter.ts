@@ -7,6 +7,7 @@ import {
   InvalidFullNameError,
   InvalidRefreshTokenError,
   InvalidRegistrationInputError,
+  TooManyLoginAttemptsError,
 } from '../../../domain/errors/auth.errors.js';
 
 type AuthApplicationError =
@@ -14,6 +15,7 @@ type AuthApplicationError =
   | InvalidRefreshTokenError
   | InvalidFullNameError
   | InvalidRegistrationInputError
+  | TooManyLoginAttemptsError
   | EmailAlreadyExistsError;
 
 @Catch(
@@ -21,18 +23,29 @@ type AuthApplicationError =
   InvalidRefreshTokenError,
   InvalidFullNameError,
   InvalidRegistrationInputError,
+  TooManyLoginAttemptsError,
   EmailAlreadyExistsError,
 )
 export class AuthExceptionFilter implements ExceptionFilter<AuthApplicationError> {
   constructor(private readonly httpAdapterHost: HttpAdapterHost) {}
 
   catch(exception: AuthApplicationError, host: ArgumentsHost): void {
+    const { httpAdapter } = this.httpAdapterHost;
+    const response = host.switchToHttp().getResponse();
     let statusCode = HttpStatus.UNAUTHORIZED;
     let error = 'Unauthorized';
 
     if (exception instanceof EmailAlreadyExistsError) {
       statusCode = HttpStatus.CONFLICT;
       error = 'Conflict';
+    } else if (exception instanceof TooManyLoginAttemptsError) {
+      statusCode = HttpStatus.TOO_MANY_REQUESTS;
+      error = 'Too Many Requests';
+      httpAdapter.setHeader(
+        response,
+        'Retry-After',
+        String(exception.retryAfterSeconds),
+      );
     } else if (
       exception instanceof InvalidFullNameError ||
       exception instanceof InvalidRegistrationInputError
@@ -41,8 +54,8 @@ export class AuthExceptionFilter implements ExceptionFilter<AuthApplicationError
       error = 'Bad Request';
     }
 
-    this.httpAdapterHost.httpAdapter.reply(
-      host.switchToHttp().getResponse(),
+    httpAdapter.reply(
+      response,
       {
         statusCode,
         message: exception.message,

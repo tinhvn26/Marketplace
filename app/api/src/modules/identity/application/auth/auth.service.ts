@@ -14,6 +14,7 @@ import {
   InvalidFullNameError,
   InvalidRefreshTokenError,
   InvalidRegistrationInputError,
+  TooManyLoginAttemptsError,
 } from '../../domain/errors/auth.errors.js';
 import type { PasswordHasher } from '../ports/password-hasher.js';
 import type { TokenIssuer } from '../ports/token-issuer.js';
@@ -21,6 +22,7 @@ import type { SessionRepository } from '../ports/session.repository.js';
 import type { AuthUserRepository } from '../ports/user.repository.js';
 import type { EmailVerificationRequester } from '../ports/email-verification-requester.js';
 import type { IdentityLogger } from '../ports/identity-logger.js';
+import type { LoginAttemptLimiter } from '../ports/login-attempt-limiter.js';
 import {
   toUserProfileResult,
   type UserProfileResult,
@@ -28,6 +30,9 @@ import {
 import type { AuthTokens } from './auth-tokens.js';
 import type { LoginInput } from './login.input.js';
 import type { RegisterInput } from './register.input.js';
+
+const LOGIN_ATTEMPTS = 20;
+const LOGIN_WINDOW_MS = 15 * 60_000;
 
 export class AuthService {
   constructor(
@@ -37,12 +42,19 @@ export class AuthService {
     private readonly sessionRepository: SessionRepository,
     private readonly verification: EmailVerificationRequester,
     private readonly logger: IdentityLogger,
+    private readonly loginAttempts: LoginAttemptLimiter,
     private readonly ids: { next(): string },
     private readonly clock: { now(): Date },
   ) {}
 
   async login(input: LoginInput): Promise<AuthTokens> {
     const email = input.email.trim().toLowerCase();
+    const waitSeconds = await this.loginAttempts.hit(
+      email,
+      LOGIN_ATTEMPTS,
+      LOGIN_WINDOW_MS,
+    );
+    if (waitSeconds > 0) throw new TooManyLoginAttemptsError(waitSeconds);
     const user = await this.userRepository.findByEmail(email);
 
     if (!user || !isUserActive(user) || !isUserRole(user.role)) {
@@ -76,6 +88,7 @@ export class AuthService {
     if (!created) {
       throw new InvalidCredentialsError();
     }
+    await this.loginAttempts.clear(email);
 
     return tokens;
   }

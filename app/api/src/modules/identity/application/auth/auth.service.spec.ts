@@ -6,11 +6,13 @@ import {
   InvalidRefreshTokenError,
   InvalidFullNameError,
   InvalidRegistrationInputError,
+  TooManyLoginAttemptsError,
 } from '../../domain/errors/auth.errors.js';
 import type { PasswordHasher } from '../ports/password-hasher.js';
 import type { SessionRepository } from '../ports/session.repository.js';
 import type { TokenIssuer } from '../ports/token-issuer.js';
 import type { AuthUserRepository } from '../ports/user.repository.js';
+import type { LoginAttemptLimiter } from '../ports/login-attempt-limiter.js';
 import type { RegisterInput } from './register.input.js';
 import { AuthService } from './auth.service.js';
 
@@ -96,6 +98,10 @@ function setup() {
       .mockResolvedValue(undefined),
   };
   const logger = { error: vi.fn() };
+  const attempts = {
+    hit: vi.fn<LoginAttemptLimiter['hit']>().mockResolvedValue(0),
+    clear: vi.fn<LoginAttemptLimiter['clear']>().mockResolvedValue(undefined),
+  } satisfies LoginAttemptLimiter;
   return {
     service: new AuthService(
       users,
@@ -104,6 +110,7 @@ function setup() {
       sessions,
       verification,
       logger,
+      attempts,
       ids,
       clock,
     ),
@@ -112,6 +119,7 @@ function setup() {
     clock,
     verification,
     logger,
+    attempts,
     user,
     userData,
     users,
@@ -122,6 +130,31 @@ function setup() {
     result,
   };
 }
+
+describe('AuthService login attempts', () => {
+  it('turns away a blocked account before looking at the password', async () => {
+    const { service, attempts, users, passwords } = setup();
+    attempts.hit.mockResolvedValue(420);
+    await expect(
+      service.login({ email: ' OWNER@example.com ', password: 'password' }),
+    ).rejects.toEqual(new TooManyLoginAttemptsError(420));
+    expect(attempts.hit).toHaveBeenCalledWith('owner@example.com', 20, 900_000);
+    expect(users.findByEmail).not.toHaveBeenCalled();
+    expect(passwords.verify).not.toHaveBeenCalled();
+  });
+
+  it('forgets the failed attempts only after the right password', async () => {
+    const { service, attempts, passwords } = setup();
+    passwords.verify.mockResolvedValueOnce(false);
+    const input = { email: 'owner@example.com', password: 'password' };
+    await expect(service.login(input)).rejects.toBeInstanceOf(
+      InvalidCredentialsError,
+    );
+    expect(attempts.clear).not.toHaveBeenCalled();
+    await service.login(input);
+    expect(attempts.clear).toHaveBeenCalledWith('owner@example.com');
+  });
+});
 
 describe('AuthService session boundary', () => {
   it.each(['CUSTOMER', 'EMPLOYER', 'ADMIN'] as const)(

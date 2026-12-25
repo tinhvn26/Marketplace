@@ -29,6 +29,8 @@ import type { AccountActionRepository } from './application/ports/account-action
 import { IDENTITY_MAILER } from './application/ports/identity-mailer.js';
 import { IDENTITY_LOGGER } from './application/ports/identity-logger.js';
 import type { IdentityLogger } from './application/ports/identity-logger.js';
+import { LOGIN_ATTEMPT_LIMITER } from './application/ports/login-attempt-limiter.js';
+import type { LoginAttemptLimiter } from './application/ports/login-attempt-limiter.js';
 import type { EmailVerificationRequester } from './application/ports/email-verification-requester.js';
 import { ACCOUNT_ACTION_MESSAGE_BUILDER } from './application/ports/account-action-message-builder.js';
 import type { AccountActionMessageBuilder } from './application/ports/account-action-message-builder.js';
@@ -49,6 +51,7 @@ import {
 } from './infrastructure/mail/smtp-identity.mailer.js';
 import { IdentityMailWorker } from './infrastructure/mail/identity-mail.worker.js';
 import { PlainTextAccountActionMessageBuilder } from './infrastructure/mail/account-action-message.builder.js';
+import { PrismaLoginAttemptLimiter } from './infrastructure/persistence/prisma-login-attempt.limiter.js';
 import { PrismaRateLimitStore } from './infrastructure/persistence/prisma-rate-limit.store.js';
 
 import { AuthController } from './presentation/http/controllers/auth.controller.js';
@@ -100,6 +103,7 @@ import { RateLimitGuard } from './presentation/http/guards/rate-limit.guard.js';
         SESSION_REPOSITORY,
         AccountActionsService,
         IDENTITY_LOGGER,
+        LOGIN_ATTEMPT_LIMITER,
       ],
       useFactory: (
         users: AuthUserRepository,
@@ -108,6 +112,7 @@ import { RateLimitGuard } from './presentation/http/guards/rate-limit.guard.js';
         sessions: SessionRepository,
         verification: EmailVerificationRequester,
         logger: IdentityLogger,
+        loginAttempts: LoginAttemptLimiter,
       ) =>
         new AuthService(
           users,
@@ -116,6 +121,7 @@ import { RateLimitGuard } from './presentation/http/guards/rate-limit.guard.js';
           sessions,
           verification,
           logger,
+          loginAttempts,
           { next: randomUUID },
           { now: () => new Date() },
         ),
@@ -170,6 +176,7 @@ import { RateLimitGuard } from './presentation/http/guards/rate-limit.guard.js';
     },
     { provide: PASSWORD_HASHER, useClass: ScryptPasswordHasher },
     { provide: TOKEN_ISSUER, useClass: JwtTokenIssuer },
+    { provide: LOGIN_ATTEMPT_LIMITER, useClass: PrismaLoginAttemptLimiter },
     { provide: SESSION_REPOSITORY, useClass: PrismaSessionRepository },
     {
       provide: ACCOUNT_ACTION_REPOSITORY,
