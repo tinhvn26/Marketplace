@@ -42,6 +42,11 @@ export async function findShopsWithOwnerState(db: Database, ids: readonly string
   }));
 }
 
+export async function findShopNames(db: Database, ids: readonly string[]): Promise<Map<string, string>> {
+  const shops = await db.shop.findMany({ where: { id: { in: [...ids] } }, select: { id: true, name: true } });
+  return new Map(shops.map((shop) => [shop.id, shop.name]));
+}
+
 export async function findShopState(db: Database, shopId: string): Promise<{ ownerId: string; sellable: boolean } | null> {
   const [found] = await findShopsWithOwnerState(db, [shopId]);
   return found

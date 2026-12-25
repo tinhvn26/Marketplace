@@ -1,4 +1,5 @@
 export {
+  findShopNames,
   findShopState,
   sellableShopIdsSql,
   sellableShopWhere,
