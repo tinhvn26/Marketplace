@@ -4,7 +4,7 @@ import { PlainTextAccountActionMessageBuilder } from './account-action-message.b
 describe('PlainTextAccountActionMessageBuilder', () => {
   it('preserves leading zeros in an OTP and renders the reset instructions without a frontend link', () => {
     const builder = new PlainTextAccountActionMessageBuilder(
-      'https://marketplate.example/',
+      'https://marketplace.example/',
     );
 
     const message = builder.build({
@@ -14,8 +14,8 @@ describe('PlainTextAccountActionMessageBuilder', () => {
     });
 
     expect(message).toEqual({
-      subject: 'Đặt lại mật khẩu Marketplate',
-      text: 'Đặt lại mật khẩu của bạn:\nOTP: 012345\nNhập mã gồm 6 chữ số này trong Marketplate để đặt mật khẩu mới.\n\nYêu cầu này hết hạn sau 15 phút. Nếu bạn không gửi yêu cầu này, hãy bỏ qua email.',
+      subject: 'Đặt lại mật khẩu Marketplace',
+      text: 'Đặt lại mật khẩu của bạn:\nOTP: 012345\nNhập mã gồm 6 chữ số này trong Marketplace để đặt mật khẩu mới.\n\nYêu cầu này hết hạn sau 15 phút. Nếu bạn không gửi yêu cầu này, hãy bỏ qua email.',
     });
   });
 
@@ -23,20 +23,20 @@ describe('PlainTextAccountActionMessageBuilder', () => {
     {
       purpose: 'VERIFY_EMAIL' as const,
       path: 'verify-email',
-      subject: 'Xác minh email Marketplate',
+      subject: 'Xác minh email Marketplace',
       expiresInMinutes: 1440,
       lifetime: '24 giờ',
     },
     {
       purpose: 'CHANGE_EMAIL' as const,
       path: 'change-email',
-      subject: 'Xác nhận email mới cho Marketplate',
+      subject: 'Xác nhận email mới cho Marketplace',
       expiresInMinutes: 15,
       lifetime: '15 phút',
     },
   ])('renders the $purpose link at the configured frontend path', (input) => {
     const builder = new PlainTextAccountActionMessageBuilder(
-      'https://marketplate.example/app///',
+      'https://marketplace.example/app///',
     );
     const message = builder.build({
       purpose: input.purpose,
@@ -46,7 +46,7 @@ describe('PlainTextAccountActionMessageBuilder', () => {
 
     expect(message.subject).toBe(input.subject);
     expect(message.text).toContain(
-      `https://marketplate.example/app/${input.path}?token=token%2B%2F%3D%3F`,
+      `https://marketplace.example/app/${input.path}?token=token%2B%2F%3D%3F`,
     );
     expect(message.text).toContain(`hết hạn sau ${input.lifetime}.`);
     expect(message.text).not.toContain('Mã xác nhận:');
@@ -63,4 +63,13 @@ describe('PlainTextAccountActionMessageBuilder', () => {
       expect(message.text).not.toContain('?token=');
     },
   );
+
+  it('tells the old address what to do about an email change it did not ask for', () => {
+    const { text } = new PlainTextAccountActionMessageBuilder(
+      'https://marketplace.example',
+    ).emailChangeNotice();
+    expect(text).toContain('đổi mật khẩu ngay');
+    // A link here would teach people to trust the ones in phishing mail.
+    expect(text).not.toContain('http');
+  });
 });

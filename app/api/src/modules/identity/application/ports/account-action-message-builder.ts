@@ -17,4 +17,6 @@ export interface AccountActionMessage {
 
 export interface AccountActionMessageBuilder {
   build(input: AccountActionMessageInput): AccountActionMessage;
+  /** Warns the current address that a change to another one was requested. */
+  emailChangeNotice(): AccountActionMessage;
 }

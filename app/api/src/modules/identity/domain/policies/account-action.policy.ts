@@ -2,6 +2,7 @@ import type { AccountActionPurpose } from '../types/account-action-purpose.type.
 
 export const ACCOUNT_ACTION_COOLDOWN_MS = 60_000;
 export const PASSWORD_RESET_MAX_ATTEMPTS = 5;
+export const EMAIL_CHANGE_NOTICE_LIFETIME_MS = 24 * 60 * 60_000;
 
 export interface AccountActionUserState {
   status: string;
@@ -20,14 +21,19 @@ export interface AccountActionState {
   user: AccountActionUserState;
 }
 
-export function accountActionLifetimeMinutes(
-  purpose: AccountActionPurpose,
-): number {
+export function accountActionLifetimeMinutes(purpose: AccountActionPurpose): number {
   return purpose === 'VERIFY_EMAIL' ? 24 * 60 : 15;
 }
 
 export function accountActionCooldownStart(now: Date): Date {
   return new Date(now.getTime() - ACCOUNT_ACTION_COOLDOWN_MS);
+}
+
+export function isEmailChangeNotice(
+  mail: { to: string },
+  action: { purpose: string; emailNormalized: string } | null,
+): boolean {
+  return action?.purpose === 'CHANGE_EMAIL' && mail.to !== action.emailNormalized;
 }
 
 export function hasPasswordResetAttempts(attempts: number): boolean {
