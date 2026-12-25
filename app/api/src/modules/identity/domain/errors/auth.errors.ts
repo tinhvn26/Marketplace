@@ -6,6 +6,14 @@ export class InvalidCredentialsError extends Error {
   }
 }
 
+export class TooManyLoginAttemptsError extends Error {
+  readonly code = 'TOO_MANY_LOGIN_ATTEMPTS';
+  constructor(readonly retryAfterSeconds: number) {
+    super('Tài khoản này vừa bị thử đăng nhập quá nhiều lần. Vui lòng thử lại sau');
+    this.name = 'TooManyLoginAttemptsError';
+  }
+}
+
 export class InvalidRefreshTokenError extends Error {
   readonly code = 'INVALID_REFRESH_TOKEN';
   constructor() {
