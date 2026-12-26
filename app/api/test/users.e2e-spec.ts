@@ -1,12 +1,7 @@
 import 'reflect-metadata';
-import { ValidationPipe } from '@nestjs/common';
 import type { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import request from 'supertest';
 import {
   afterAll,
@@ -17,8 +12,13 @@ import {
   it,
   vi,
 } from 'vitest';
+import {
+  createTestDatabase,
+  type TestDatabase,
+} from './support/database.js';
 import { IdentityModule } from '../src/modules/identity/identity.module.js';
 import { PrismaService } from '../src/platform/database/prisma.service.js';
+import { globalPipes } from '../src/platform/http/global-pipes.js';
 
 const accessSecret = 'user-http-access-secret-at-least-32-bytes';
 const refreshSecret = 'user-http-refresh-secret-at-least-32-bytes';
@@ -45,7 +45,7 @@ interface AuthTokens {
 describe('User profile HTTP API', () => {
   let app: INestApplication | undefined;
   let prisma: PrismaService;
-  let databaseDirectory: string | undefined;
+  let database: TestDatabase | undefined;
   let profile: Profile;
   let otherProfile: Profile;
   let tokens: AuthTokens;
@@ -73,49 +73,18 @@ describe('User profile HTTP API', () => {
   }
 
   beforeAll(async () => {
-    databaseDirectory = await mkdtemp(join(tmpdir(), 'marketplate-user-e2e-'));
-    const databaseUrl = `file:${join(databaseDirectory, 'test.db').replaceAll('\\', '/')}`;
-    vi.stubEnv('DATABASE_URL', databaseUrl);
+    database = await createTestDatabase();
+    vi.stubEnv('DATABASE_URL', database.url);
     vi.stubEnv('JWT_ACCESS_SECRET', accessSecret);
     vi.stubEnv('JWT_REFRESH_SECRET', refreshSecret);
     vi.stubEnv('IDENTITY_MAIL_TRANSPORT', 'outbox');
     vi.stubEnv('NODE_ENV', 'test');
 
-    const migrationConnection = await new PrismaBetterSqlite3({
-      url: databaseUrl,
-    }).connect();
-    try {
-      const migrationsDirectory = new URL(
-        '../prisma/migrations/',
-        import.meta.url,
-      );
-      const migrations = await readdir(migrationsDirectory, {
-        withFileTypes: true,
-      });
-      for (const migration of migrations
-        .filter((entry) => entry.isDirectory())
-        .sort((left, right) => left.name.localeCompare(right.name))) {
-        const sql = await readFile(
-          new URL(`${migration.name}/migration.sql`, migrationsDirectory),
-          'utf8',
-        );
-        await migrationConnection.executeScript(sql);
-      }
-    } finally {
-      await migrationConnection.dispose();
-    }
-
     const module = await Test.createTestingModule({
       imports: [IdentityModule],
     }).compile();
     app = module.createNestApplication();
-    app.useGlobalPipes(
-      new ValidationPipe({
-        transform: true,
-        whitelist: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
+    app.useGlobalPipes(...globalPipes());
     await app.init();
     prisma = app.get(PrismaService);
 
@@ -150,9 +119,7 @@ describe('User profile HTTP API', () => {
   afterAll(async () => {
     await app?.close();
     vi.unstubAllEnvs();
-    if (databaseDirectory) {
-      await rm(databaseDirectory, { recursive: true, force: true });
-    }
+    await database?.drop();
   });
 
   it('returns only the signed-in user’s public profile', async () => {
@@ -212,7 +179,7 @@ describe('User profile HTTP API', () => {
       profile: { avatarUrl: null },
     });
     const columns = await prisma.$queryRawUnsafe<Array<{ name: string }>>(
-      'PRAGMA table_info("User")',
+      `SELECT column_name AS name FROM information_schema.columns WHERE table_name = 'User'`,
     );
     expect(columns.map((column) => column.name)).not.toContain('avatarUrl');
 
@@ -371,11 +338,7 @@ describe('User profile HTTP API', () => {
       where: { id: profile.id },
       include: { profile: true },
     });
-    await prisma.$executeRawUnsafe(`
-      CREATE TRIGGER reject_profile_edit BEFORE UPDATE OF "avatarUrl" ON "UserProfile"
-      WHEN NEW."userId" = '${profile.id}'
-      BEGIN SELECT RAISE(ABORT, 'profile write rejected for test'); END
-    `);
+    const restore = await database!.failWrites('UserProfile', 'UPDATE');
     try {
       await authenticatedPatch({
         fullName: 'Must Roll Back',
@@ -389,9 +352,7 @@ describe('User profile HTTP API', () => {
         }),
       ).toEqual(before);
     } finally {
-      await prisma.$executeRawUnsafe(
-        'DROP TRIGGER IF EXISTS reject_profile_edit',
-      );
+      await restore();
     }
   });
 

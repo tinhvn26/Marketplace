@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { Logger } from '@nestjs/common';
+import { MailSmtpError } from '@nestjs/mail';
 import {
   afterAll,
   beforeAll,
@@ -125,7 +127,7 @@ describe('Identity mail outbox delivery', () => {
       .send({ email })
       .expect(202);
     const queued = await context.prisma.identityMail.findFirstOrThrow({
-      where: { to: email, subject: 'Đặt lại mật khẩu Marketplate' },
+      where: { to: email, subject: 'Đặt lại mật khẩu Marketplace' },
     });
     const otp = /^OTP: (\d{6})$/m.exec(queued.text)?.[1];
     expect(otp).toMatch(/^\d{6}$/);
@@ -197,6 +199,22 @@ describe('Identity mail outbox delivery', () => {
     });
   });
 
+  it('logs the SMTP failure code without recipient or server text', async () => {
+    vi.spyOn(mailer, 'send').mockRejectedValueOnce(
+      new MailSmtpError('AUTH', {
+        code: 535,
+        enhancedCode: '5.7.8',
+        text: 'Username and Password not accepted for recipient@example.invalid',
+      }),
+    );
+    const log = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const message = await queue();
+    await worker.flush();
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      `Identity email ${message.id} was not delivered: MailSmtpError AUTH 535 5.7.8`,
+    );
+  });
+
   it('does not retry an obsolete OTP after a newer reset code has been issued', async () => {
     const email = 'reset-resend@example.com';
     await context.register(email);
@@ -207,7 +225,7 @@ describe('Identity mail outbox delivery', () => {
       .send({ email })
       .expect(202);
     const old = await context.prisma.identityMail.findFirstOrThrow({
-      where: { to: email, subject: 'Đặt lại mật khẩu Marketplate' },
+      where: { to: email, subject: 'Đặt lại mật khẩu Marketplace' },
     });
     const send = vi
       .spyOn(mailer, 'send')
@@ -314,6 +332,26 @@ describe('Identity mail outbox delivery', () => {
         lockedUntil: null,
         lastError: 'ACCOUNT_ACTION_UNAVAILABLE',
       });
+    },
+  );
+
+  it.each([
+    ['is still open', {}],
+    ['was confirmed', { consumedAt: new Date() }],
+    ['has expired', { expiresAt: new Date(0) }],
+  ])(
+    'warns the old address of an email change whose request %s',
+    async (_state, action) => {
+      const notice = await queue({ purpose: 'CHANGE_EMAIL' });
+      await context.prisma.accountAction.update({
+        where: { id: notice.actionId! },
+        data: { ...action, emailNormalized: 'new-address@example.invalid' },
+      });
+      const send = vi.spyOn(mailer, 'send').mockResolvedValue();
+      await worker.flush();
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: 'recipient@example.invalid' }),
+      );
     },
   );
 

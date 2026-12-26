@@ -38,7 +38,7 @@ describe('Identity recovery HTTP API', () => {
 
   async function mailedOtp(to = email) {
     const mail = await context.prisma.identityMail.findFirstOrThrow({
-      where: { subject: 'Đặt lại mật khẩu Marketplate', to },
+      where: { subject: 'Đặt lại mật khẩu Marketplace', to },
       orderBy: { createdAt: 'desc' },
     });
     const otp = /^OTP: (\d{6})$/m.exec(mail.text)?.[1];
@@ -65,7 +65,7 @@ describe('Identity recovery HTTP API', () => {
       .post('/auth/verification/request')
       .send({ email })
       .expect(202);
-    return mailedToken('Xác minh email Marketplate');
+    return mailedToken('Xác minh email Marketplace');
   }
 
   async function expectSessionRevoked(tokens: {
@@ -140,7 +140,7 @@ describe('Identity recovery HTTP API', () => {
       createHmac('sha256', process.env.JWT_REFRESH_SECRET!)
         .update(
           JSON.stringify([
-            'marketplate:password-reset:otp:v1',
+            'marketplace:password-reset:otp:v1',
             action.id,
             email,
             otp,
@@ -167,7 +167,7 @@ describe('Identity recovery HTTP API', () => {
     ).toBe(1);
     expect(
       await context.prisma.identityMail.count({
-        where: { subject: 'Đặt lại mật khẩu Marketplate' },
+        where: { subject: 'Đặt lại mật khẩu Marketplace' },
       }),
     ).toBe(1);
   });
@@ -460,78 +460,40 @@ describe('Identity recovery HTTP API', () => {
     ).toBe(0);
   });
 
-  it('persists an email change immediately and GET me returns it using the same session', async () => {
-    const user = await context.register(email);
-    await context.prisma.user.update({
-      where: { id: user.id },
-      data: { emailVerifiedAt: new Date() },
-    });
-    const first = await context.login(email);
-    const other = await context.login(email);
-    const resetOtp = await requestReset();
-    await context
+  const NOTICE = 'Có yêu cầu đổi email tài khoản Marketplace';
+  async function askForNewEmail(accessToken: string, newEmail: string) {
+    return context
       .http()
       .post('/user/me/change-email')
-      .set('Authorization', `Bearer ${first.accessToken}`)
-      .send({ newEmail: ' NEXT@EXAMPLE.COM ', currentPassword: TEST_PASSWORD })
-      .expect(204);
-    const profile = await context
-      .http()
-      .get('/user/me')
-      .set('Authorization', `Bearer ${first.accessToken}`)
-      .expect(200);
-    expect(profile.body).toMatchObject({
-      id: user.id,
-      email: 'next@example.com',
-      emailVerifiedAt: null,
-      isEmailVerified: false,
-    });
-    expect(
-      await context.prisma.user.findUniqueOrThrow({ where: { id: user.id } }),
-    ).toMatchObject({ emailNormalized: 'next@example.com', authVersion: 1 });
-    await expectSessionRevoked(other);
-    await context
-      .http()
-      .post('/auth/refresh')
-      .send({ refreshToken: first.refreshToken })
-      .expect(200);
-    await context
-      .http()
-      .post('/auth/reset-password')
-      .send({ email, otp: resetOtp, newPassword: NEXT_PASSWORD })
-      .expect(400);
-    await context
-      .http()
-      .post('/auth/login')
-      .send({ email, password: TEST_PASSWORD })
-      .expect(401);
-    await context.login('next@example.com');
-  });
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ newEmail, currentPassword: TEST_PASSWORD });
+  }
 
-  it('still confirms previously queued email changes and revokes every session', async () => {
+  it('changes the email only once the new mailbox confirms, and warns the old one', async () => {
     const user = await context.register(email);
     const first = await context.login(email);
     const second = await context.login(email);
-    await context.app
-      .get(AccountActionsService)
-      .requestEmailChange(user.id, ' NEXT@EXAMPLE.COM ', TEST_PASSWORD);
-    const token = await mailedToken(
-      'Xác nhận email mới cho Marketplate',
-      'next@example.com',
-    );
-    const pendingProfile = await context
+    const asked = await askForNewEmail(first.accessToken, ' NEXT@EXAMPLE.COM ');
+    expect(asked.status).toBe(202);
+    const pending = await context
       .http()
       .get('/user/me')
       .set('Authorization', `Bearer ${first.accessToken}`)
       .expect(200);
-    expect(pendingProfile.body.email).toBe(email);
-    expect(
-      (await context.prisma.user.findUniqueOrThrow({ where: { id: user.id } }))
-        .emailNormalized,
-    ).toBe(email);
+    expect(pending.body.email).toBe(email);
+
+    const notice = await context.prisma.identityMail.findFirstOrThrow({
+      where: { to: email, subject: NOTICE },
+    });
+    expect(notice.text).not.toContain('next@example.com');
+    expect(notice.text).not.toMatch(/[A-Za-z0-9_-]{43}/);
+    const token = await mailedToken(
+      'Xác nhận email mới cho Marketplace',
+      'next@example.com',
+    );
     expect(
       await context.prisma.identityMail.count({
-        where: { to: email, subject: 'Xác nhận email mới cho Marketplate' },
+        where: { to: email, subject: 'Xác nhận email mới cho Marketplace' },
       }),
     ).toBe(0);
     await context
@@ -544,6 +506,12 @@ describe('Identity recovery HTTP API', () => {
       .post('/auth/email-change/confirm')
       .send({ token })
       .expect(204);
+    // Confirming at once must not swallow a warning that has not gone out yet.
+    expect(
+      await context.prisma.identityMail.findUniqueOrThrow({
+        where: { id: notice.id },
+      }),
+    ).toEqual(notice);
     const changed = await context.prisma.user.findUniqueOrThrow({
       where: { id: user.id },
     });
@@ -563,11 +531,49 @@ describe('Identity recovery HTTP API', () => {
       .get('/user/me')
       .set('Authorization', `Bearer ${current.accessToken}`)
       .expect(200);
-    expect(updatedProfile.body.email).toBe('next@example.com');
-    expect(updatedProfile.body.emailVerifiedAt).toBe(
-      changed.emailVerifiedAt!.toISOString(),
+    expect(updatedProfile.body).toMatchObject({
+      email: 'next@example.com',
+      emailVerifiedAt: changed.emailVerifiedAt!.toISOString(),
+      isEmailVerified: true,
+    });
+    await context
+      .http()
+      .post('/auth/email-change/confirm')
+      .send({ token })
+      .expect(400);
+  });
+
+  it('says so when a second email change comes too soon to be sent', async () => {
+    await context.register(email);
+    const { accessToken } = await context.login(email);
+    expect((await askForNewEmail(accessToken, 'one@example.com')).status).toBe(
+      202,
     );
-    expect(updatedProfile.body.isEmailVerified).toBe(true);
+    const again = await askForNewEmail(accessToken, 'two@example.com');
+    expect(again.status).toBe(429);
+    expect(again.body.code).toBe('EMAIL_CHANGE_TOO_SOON');
+    expect(again.headers['retry-after']).toBe('60');
+    expect(
+      await context.prisma.identityMail.count({
+        where: { to: 'two@example.com' },
+      }),
+    ).toBe(0);
+  });
+
+  it('lets the owner void a pending email change by changing the password', async () => {
+    await context.register(email);
+    const { accessToken } = await context.login(email);
+    await askForNewEmail(accessToken, 'thief@example.com');
+    const token = await mailedToken(
+      'Xác nhận email mới cho Marketplace',
+      'thief@example.com',
+    );
+    await context
+      .http()
+      .post('/user/me/change-password')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ currentPassword: TEST_PASSWORD, newPassword: NEXT_PASSWORD })
+      .expect(204);
     await context
       .http()
       .post('/auth/email-change/confirm')
@@ -582,7 +588,7 @@ describe('Identity recovery HTTP API', () => {
       .get(AccountActionsService)
       .requestEmailChange(user.id, 'later-taken@example.com', TEST_PASSWORD);
     const token = await mailedToken(
-      'Xác nhận email mới cho Marketplate',
+      'Xác nhận email mới cho Marketplace',
       'later-taken@example.com',
     );
     await context.register('later-taken@example.com');
