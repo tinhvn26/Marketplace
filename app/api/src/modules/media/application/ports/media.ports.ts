@@ -1,19 +1,29 @@
 import type { MediaActor } from '../../contracts/media.api.js';
 import type { MediaAsset } from '../../domain/entities/media-asset.js';
 
+export interface MediaAccessReader {
+  isActiveAccount(actor: MediaActor): Promise<boolean>;
+  findShopState(
+    shopId: string,
+  ): Promise<{ ownerId: string; sellable: boolean } | null>;
+}
+
+export interface MediaTransaction {
+  access: MediaAccessReader;
+  lockAccount(userId: string): Promise<void>;
+  findById(id: string): Promise<MediaAsset | null>;
+  insert(asset: MediaAsset): Promise<MediaAsset>;
+  markDeleted(id: string): Promise<boolean>;
+}
+
 export interface MediaRepository {
-  create(asset: MediaAsset, actor: MediaActor): Promise<MediaAsset>;
   findById(id: string): Promise<MediaAsset | null>;
   findByIds(ids: readonly string[]): Promise<MediaAsset[]>;
-  deleteUnused(id: string, actor: MediaActor): Promise<void>;
+  run<T>(work: (tx: MediaTransaction) => Promise<T>): Promise<T>;
 }
 
 export interface MediaStorage {
-  write(
-    key: string,
-    original: Uint8Array,
-    thumbnail: Uint8Array,
-  ): Promise<void>;
+  write(key: string, original: Uint8Array, thumbnail: Uint8Array): Promise<void>;
   read(key: string, thumbnail: boolean): Promise<Uint8Array>;
   remove(key: string): Promise<void>;
 }

@@ -7,6 +7,7 @@ import { MEDIA_MAX_BYTES } from '../domain/entities/media-asset.js';
 import type { MediaAsset } from '../domain/entities/media-asset.js';
 import {
   MediaForbiddenError,
+  MediaInUseError,
   MediaNotFoundError,
   MediaValidationError,
 } from '../domain/errors/media.errors.js';
@@ -16,11 +17,15 @@ import type {
   MediaRuntime,
   MediaShopAccess,
   MediaStorage,
+  MediaTransaction,
 } from './ports/media.ports.js';
+import {
+  ShopNotFoundError,
+  ShopUnavailableError,
+} from '../../shops/contracts/shops.api.js';
 import { isUserRole } from '../../identity/contracts/identity.roles.js';
 
-const uuid =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class MediaService implements MediaAssets {
   constructor(
@@ -39,9 +44,7 @@ export class MediaService implements MediaAssets {
       bytes.byteLength === 0 ||
       bytes.byteLength > MEDIA_MAX_BYTES
     ) {
-      throw new MediaValidationError(
-        'Ảnh phải có dung lượng từ 1 byte đến 5 MB',
-      );
+      throw new MediaValidationError('Ảnh phải có dung lượng từ 1 byte đến 5 MB');
     }
     const image = await this.images.process(bytes);
     if (image.original.byteLength > MEDIA_MAX_BYTES) {
@@ -52,8 +55,9 @@ export class MediaService implements MediaAssets {
     await this.storage.write(storageKey, image.original, image.thumbnail);
     let asset: MediaAsset;
     try {
-      asset = await this.assets.create(
-        {
+      asset = await this.assets.run(async (tx) => {
+        await this.recheck(tx, shopId, actor);
+        return tx.insert({
           id,
           shopId,
           ownerId: actor.userId,
@@ -64,9 +68,8 @@ export class MediaService implements MediaAssets {
           width: image.width,
           height: image.height,
           createdAt: this.runtime.now(),
-        },
-        actor,
-      );
+        });
+      });
     } catch (error) {
       await this.storage.remove(storageKey).catch(() => undefined);
       throw error;
@@ -81,20 +84,14 @@ export class MediaService implements MediaAssets {
     };
   }
 
-  async resolveForShop(
-    shopId: string | null,
-    actor: MediaActor,
-    assetIds: readonly string[],
-  ): Promise<ResolvedMediaAsset[]> {
+  async resolveForShop(shopId: string | null, actor: MediaActor, assetIds: readonly string[]): Promise<ResolvedMediaAsset[]> {
     await this.authorize(shopId, actor);
     if (
       !Array.isArray(assetIds) ||
       assetIds.length > 1000 ||
       assetIds.some((id) => typeof id !== 'string' || !uuid.test(id))
     ) {
-      throw new MediaValidationError(
-        'Tham chiếu media phải là UUID tệp hợp lệ',
-      );
+      throw new MediaValidationError('Tham chiếu media phải là UUID tệp hợp lệ');
     }
     const ids = [...new Set(assetIds)];
     const assets = await this.assets.findByIds(ids);
@@ -103,7 +100,7 @@ export class MediaService implements MediaAssets {
       const asset = byId.get(id);
       if (!asset || asset.status !== 'READY') throw new MediaNotFoundError();
       if (asset.shopId !== shopId) {
-        throw new MediaForbiddenError();
+        throw new MediaForbiddenError('Chỉ chủ cửa hàng mới có thể thao tác với media của cửa hàng');
       }
       return this.resolve(asset);
     });
@@ -124,14 +121,16 @@ export class MediaService implements MediaAssets {
     const asset = await this.assets.findById(id);
     if (!asset || asset.status !== 'READY') throw new MediaNotFoundError();
     await this.authorize(asset.shopId, actor);
-    await this.assets.deleteUnused(id, actor);
+    await this.assets.run(async (tx) => {
+      const current = await tx.findById(id);
+      if (!current || current.status !== 'READY') throw new MediaNotFoundError();
+      await this.recheck(tx, current.shopId, actor);
+      if (!(await tx.markDeleted(id))) throw new MediaInUseError();
+    });
     await this.storage.remove(asset.storageKey).catch(() => undefined);
   }
 
-  private async authorize(
-    shopId: string | null,
-    actor: MediaActor,
-  ): Promise<void> {
+  private async authorize(shopId: string | null, actor: MediaActor): Promise<void> {
     if (
       !actor ||
       typeof actor.userId !== 'string' ||
@@ -142,14 +141,27 @@ export class MediaService implements MediaAssets {
     }
     if (shopId === null) {
       if (actor.role !== 'ADMIN')
-        throw new MediaForbiddenError(
-          'Media của nền tảng cần quyền quản trị viên',
-        );
+        throw new MediaForbiddenError('Media của nền tảng cần quyền quản trị viên');
       return;
     }
     if (typeof shopId !== 'string' || !uuid.test(shopId))
       throw new MediaValidationError('Mã cửa hàng của media không hợp lệ');
     await this.shops.requireManageable(shopId, actor);
+  }
+
+  private async recheck(tx: MediaTransaction, shopId: string | null, actor: MediaActor): Promise<void> {
+    await tx.lockAccount(actor.userId);
+    if (!(await tx.access.isActiveAccount(actor)))
+      throw new MediaForbiddenError('Cần tài khoản đang hoạt động với quyền hiện tại');
+    if (shopId === null) {
+      if (actor.role !== 'ADMIN') throw new MediaForbiddenError('Chỉ quản trị viên mới có thể thao tác với media của nền tảng');
+      return;
+    }
+    const shop = await tx.access.findShopState(shopId);
+    if (!shop) throw new ShopNotFoundError();
+    if (actor.role !== 'ADMIN' && shop.ownerId !== actor.userId)
+      throw new MediaForbiddenError('Chỉ chủ cửa hàng mới có thể thao tác với media của cửa hàng');
+    if (!shop.sellable) throw new ShopUnavailableError();
   }
 
   private resolve(asset: MediaAsset): ResolvedMediaAsset {

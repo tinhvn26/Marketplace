@@ -5,11 +5,16 @@ import {
   MediaForbiddenError,
   MediaInUseError,
 } from '../domain/errors/media.errors.js';
+import {
+  ShopNotFoundError,
+  ShopUnavailableError,
+} from '../../shops/contracts/shops.api.js';
 import type {
   MediaImageProcessor,
   MediaRepository,
   MediaShopAccess,
   MediaStorage,
+  MediaTransaction,
 } from './ports/media.ports.js';
 import { MediaService } from './media.service.js';
 
@@ -31,16 +36,32 @@ const row = (scope: string | null = shopId): MediaAsset => ({
 });
 
 function fixture() {
-  const create = vi.fn<MediaRepository['create']>().mockResolvedValue(row());
+  const insert = vi.fn<MediaTransaction['insert']>().mockResolvedValue(row());
   const findById = vi
     .fn<MediaRepository['findById']>()
     .mockResolvedValue(row());
   const findByIds = vi
     .fn<MediaRepository['findByIds']>()
     .mockResolvedValue([row()]);
-  const deleteUnused = vi
-    .fn<MediaRepository['deleteUnused']>()
+  const markDeleted = vi
+    .fn<MediaTransaction['markDeleted']>()
+    .mockResolvedValue(true);
+  const isActiveAccount = vi
+    .fn<MediaTransaction['access']['isActiveAccount']>()
+    .mockResolvedValue(true);
+  const findShopState = vi
+    .fn<MediaTransaction['access']['findShopState']>()
+    .mockResolvedValue({ ownerId: userId, sellable: true });
+  const lockAccount = vi
+    .fn<MediaTransaction['lockAccount']>()
     .mockResolvedValue();
+  const tx: MediaTransaction = {
+    access: { isActiveAccount, findShopState },
+    lockAccount,
+    findById,
+    insert,
+    markDeleted,
+  };
   const write = vi.fn<MediaStorage['write']>().mockResolvedValue();
   const remove = vi.fn<MediaStorage['remove']>().mockResolvedValue();
   const storage: MediaStorage = { write, read: vi.fn(), remove };
@@ -58,7 +79,7 @@ function fixture() {
     .mockResolvedValue(undefined);
   const shops: MediaShopAccess = { requireManageable };
   const service = new MediaService(
-    { create, findById, findByIds, deleteUnused },
+    { findById, findByIds, run: (work) => work(tx) },
     storage,
     images,
     shops,
@@ -67,10 +88,13 @@ function fixture() {
   );
   return {
     service,
-    create,
+    insert,
     findById,
     findByIds,
-    deleteUnused,
+    markDeleted,
+    isActiveAccount,
+    findShopState,
+    lockAccount,
     storage,
     images,
     shops,
@@ -121,29 +145,62 @@ describe('MediaService ownership and persistence boundaries', () => {
     ).rejects.toBeInstanceOf(MediaForbiddenError);
     expect(test.process).not.toHaveBeenCalled();
     expect(test.write).not.toHaveBeenCalled();
-    expect(test.create).not.toHaveBeenCalled();
+    expect(test.insert).not.toHaveBeenCalled();
   });
 
-  it('removes written files if final live authorization or asset persistence fails', async () => {
+  it('stores the asset for its uploader', async () => {
     const test = fixture();
-    test.create.mockRejectedValue(new MediaForbiddenError());
+    await test.service.upload(shopId, actor, new Uint8Array([1]));
+    expect(test.lockAccount).toHaveBeenCalledWith(userId);
+    expect(test.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ id, shopId, ownerId: userId }),
+    );
+    expect(test.remove).not.toHaveBeenCalled();
+  });
+
+  it('removes written files if saving the asset fails', async () => {
+    const test = fixture();
+    test.insert.mockRejectedValue(new Error('storage failed'));
     await expect(
       test.service.upload(shopId, actor, new Uint8Array([1])),
-    ).rejects.toBeInstanceOf(MediaForbiddenError);
-    expect(test.create).toHaveBeenCalledWith(
-      expect.objectContaining({ id, shopId, ownerId: userId }),
-      actor,
-    );
+    ).rejects.toThrow('storage failed');
     expect(test.remove).toHaveBeenCalledWith(`${id}.png`);
   });
 
+  it.each([
+    ['the account was locked', { active: false }, MediaForbiddenError],
+    ['the shop has a new owner', { ownerId: 'other' }, MediaForbiddenError],
+    ['the shop was closed', { sellable: false }, ShopUnavailableError],
+    ['the shop is gone', { gone: true }, ShopNotFoundError],
+  ] as const)(
+    'neither stores nor deletes media when %s after the first check',
+    async (_case, change, error) => {
+      const test = fixture();
+      const facts = { active: true, ownerId: userId, sellable: true, gone: false, ...change };
+      test.isActiveAccount.mockResolvedValue(facts.active);
+      test.findShopState.mockResolvedValue(
+        facts.gone ? null : { ownerId: facts.ownerId, sellable: facts.sellable },
+      );
+      await expect(
+        test.service.upload(shopId, actor, new Uint8Array([1])),
+      ).rejects.toBeInstanceOf(error);
+      expect(test.insert).not.toHaveBeenCalled();
+      expect(test.remove).toHaveBeenCalledTimes(1);
+      await expect(test.service.delete(id, actor)).rejects.toBeInstanceOf(
+        error,
+      );
+      expect(test.markDeleted).not.toHaveBeenCalled();
+      expect(test.remove).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('retains the files when a reference prevents deletion', async () => {
     const test = fixture();
-    test.deleteUnused.mockRejectedValue(new MediaInUseError());
+    test.markDeleted.mockResolvedValue(false);
     await expect(test.service.delete(id, actor)).rejects.toBeInstanceOf(
       MediaInUseError,
     );
-    expect(test.deleteUnused).toHaveBeenCalledWith(id, actor);
+    expect(test.markDeleted).toHaveBeenCalledWith(id);
     expect(test.remove).not.toHaveBeenCalled();
   });
 });
