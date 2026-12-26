@@ -1,7 +1,6 @@
 import type { ProductSnapshot } from '../entities/product.js';
 import { CatalogConflictError } from '../errors/catalog.errors.js';
 
-/** Orders and stock refer to variants, so a stored product keeps its shop, variants and SKUs. */
 export function assertSameProduct(
   before: ProductSnapshot,
   next: ProductSnapshot,
@@ -26,7 +25,6 @@ export function assertSameProduct(
     throw new CatalogConflictError('Không thể đổi SKU của biến thể');
 }
 
-/** What a seller may save without an administrator: drafts, and taking a product off sale. */
 export function assertSellerMaySave(
   before: ProductSnapshot,
   action: string,
