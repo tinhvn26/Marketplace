@@ -11,7 +11,7 @@ import type {
   CatalogRepository,
   ProductListQuery,
 } from '../../application/ports/catalog.repository.js';
-import { retryCatalogWrite } from './catalog-persistence.shared.js';
+import { catalogWrite } from './catalog-persistence.shared.js';
 import { PrismaBrandRepository } from './prisma-brand.repository.js';
 import { PrismaCategoryRepository } from './prisma-category.repository.js';
 import { PrismaProductRepository } from './prisma-product.repository.js';
@@ -31,7 +31,7 @@ export class PrismaCatalogRepository implements CatalogRepository {
   runInTransaction<T>(
     work: (tx: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
-    return retryCatalogWrite(() => this.prisma.$transaction(work));
+    return catalogWrite(() => this.prisma.$transaction(work));
   }
 
   listCategories() {

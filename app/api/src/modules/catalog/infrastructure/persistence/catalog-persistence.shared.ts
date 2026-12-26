@@ -1,5 +1,5 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import type { Prisma } from '../../../../platform/database/generated/client.js';
+import { isWriteConflict } from '../../../../platform/database/write-conflict.js';
 import type { Category } from '../../domain/entities/category.js';
 import type { ProductSnapshot } from '../../domain/entities/product.js';
 import {
@@ -99,51 +99,28 @@ export function persistedAttributes(
     }),
   );
 }
-export async function retryCatalogWrite<T>(
+/** Turns storage errors into catalog errors. PrismaService has already retried a write conflict. */
+export async function catalogWrite<T>(
   operation: () => Promise<T>,
   deleting = false,
 ): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await operation();
-    } catch (error) {
-      if (isSqliteContention(error)) {
-        if (attempt < 2) {
-          await delay(0);
-          continue;
-        }
-        throw new CatalogConflictError(
-          'Hệ thống lưu trữ đang bận; hãy thử lại',
-        );
-      }
-      if (typeof error === 'object' && error !== null && 'code' in error) {
-        if (error.code === 'P2002')
-          throw new CatalogConflictError(
-            'Slug hoặc SKU đã được sử dụng',
-          );
-        if (deleting && error.code === 'P2003')
-          throw new CatalogConflictError('Danh mục hoặc thương hiệu vẫn đang được sử dụng');
-        if (error.code === 'P2003' || error.code === 'P2025')
-          throw new CatalogNotFoundError('Không tìm thấy dữ liệu');
-      }
-      throw error;
+  try {
+    return await operation();
+  } catch (error) {
+    if (isWriteConflict(error))
+      throw new CatalogConflictError('Hệ thống lưu trữ đang bận; hãy thử lại');
+    if (typeof error === 'object' && error !== null && 'code' in error) {
+      if (error.code === 'P2002')
+        throw new CatalogConflictError('Slug hoặc SKU đã được sử dụng');
+      if (deleting && error.code === 'P2003')
+        throw new CatalogConflictError('Danh mục hoặc thương hiệu vẫn đang được sử dụng');
+      if (error.code === 'P2003' || error.code === 'P2025')
+        throw new CatalogNotFoundError('Không tìm thấy dữ liệu');
     }
+    throw error;
   }
 }
-function isSqliteContention(error: unknown): boolean {
-  const object = (value: unknown): Record<string, unknown> | null =>
-    typeof value === 'object' && value !== null
-      ? (value as Record<string, unknown>)
-      : null;
-  const cause = object(
-    object(object(object(error)?.meta)?.driverAdapterError)?.cause,
-  );
-  return (
-    cause?.originalCode === 'SQLITE_BUSY' ||
-    cause?.originalCode === 'SQLITE_LOCKED'
-  );
-}
-// SQLite orders by code point, which puts Đ after Z.
+// The database orders by code point or by its own collation, which puts Đ after Z.
 const vietnamese = new Intl.Collator('vi');
 export function byVietnameseName<T extends { name: string }>(rows: T[]): T[] {
   return rows.sort((left, right) => vietnamese.compare(left.name, right.name));

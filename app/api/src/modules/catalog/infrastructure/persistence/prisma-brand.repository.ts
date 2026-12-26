@@ -13,7 +13,7 @@ import {
 } from '../integrations/catalog-integrity.js';
 import {
   byVietnameseName,
-  retryCatalogWrite,
+  catalogWrite,
 } from './catalog-persistence.shared.js';
 
 @Injectable()
@@ -34,7 +34,7 @@ export class PrismaBrandRepository {
     brand: Brand,
     context: CatalogMutationContext,
   ): Promise<Brand> {
-    return retryCatalogWrite(() =>
+    return catalogWrite(() =>
       this.prisma.$transaction(async (tx) => {
         const result = await tx.catalogBrand.create({ data: brand });
         await assertCatalogWrite(tx, context, null);
@@ -48,7 +48,7 @@ export class PrismaBrandRepository {
     expectedVersion: number,
     context: CatalogMutationContext,
   ): Promise<Brand> {
-    return retryCatalogWrite(() =>
+    return catalogWrite(() =>
       this.prisma.$transaction(async (tx) => {
         await tx.$executeRaw`UPDATE "CatalogBrand" SET "version" = "version" WHERE "id" = ${brand.id}`;
         const before = await tx.catalogBrand.findUnique({
@@ -78,7 +78,7 @@ export class PrismaBrandRepository {
     expectedVersion: number,
     context: CatalogMutationContext,
   ): Promise<void> {
-    return retryCatalogWrite(
+    return catalogWrite(
       () =>
         this.prisma.$transaction(async (tx) => {
           await tx.$executeRaw`UPDATE "CatalogBrand" SET "version" = "version" WHERE "id" = ${id}`;

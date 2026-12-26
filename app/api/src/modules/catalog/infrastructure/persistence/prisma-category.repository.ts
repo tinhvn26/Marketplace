@@ -20,7 +20,7 @@ import {
 import {
   persistedAttributes,
   byVietnameseName,
-  retryCatalogWrite,
+  catalogWrite,
   toCategory,
 } from './catalog-persistence.shared.js';
 
@@ -45,7 +45,7 @@ export class PrismaCategoryRepository {
     category: Category,
     context: CatalogMutationContext,
   ): Promise<Category> {
-    return retryCatalogWrite(() =>
+    return catalogWrite(() =>
       this.prisma.$transaction(async (tx) => {
         const row = await tx.catalogCategory.create({
           data: {
@@ -69,7 +69,7 @@ export class PrismaCategoryRepository {
     expectedVersion: number,
     context: CatalogMutationContext,
   ): Promise<Category> {
-    return retryCatalogWrite(() =>
+    return catalogWrite(() =>
       this.prisma.$transaction(async (tx) => {
         await tx.$executeRaw`UPDATE "CatalogCategory" SET "version" = "version" WHERE "id" = ${category.id}`;
         const before = await tx.catalogCategory.findUnique({
@@ -135,7 +135,7 @@ export class PrismaCategoryRepository {
     expectedVersion: number,
     context: CatalogMutationContext,
   ): Promise<void> {
-    return retryCatalogWrite(
+    return catalogWrite(
       () =>
         this.prisma.$transaction(async (tx) => {
           await tx.$executeRaw`UPDATE "CatalogCategory" SET "version" = "version" WHERE "id" = ${id}`;

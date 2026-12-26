@@ -1,8 +1,4 @@
 import 'reflect-metadata';
-import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
 import {
   afterAll,
   beforeAll,
@@ -12,6 +8,10 @@ import {
   it,
   vi,
 } from 'vitest';
+import {
+  createTestDatabase,
+  type TestDatabase,
+} from '../../../../../test/support/database.js';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
 import type { Category } from '../../domain/entities/category.js';
 import type {
@@ -25,20 +25,11 @@ import {
 } from '../../domain/errors/catalog.errors.js';
 import { PrismaCatalogRepository } from './prisma-catalog.repository.js';
 
-describe('PrismaCatalogRepository with SQLite', () => {
+describe('PrismaCatalogRepository with PostgreSQL', () => {
   let prisma: PrismaService;
   let repository: PrismaCatalogRepository;
-  let directory: string;
+  let database: TestDatabase;
   let category: Category;
-  let migratedLegacy: {
-    categoryVersion: number;
-    images: ProductSnapshot['images'];
-    attributes: Record<string, string>;
-    productVersion: number;
-    prices: Array<number | null>;
-    search: string;
-    variantOrder: string[];
-  };
   const now = new Date('2026-10-27T03:00:00.000Z');
   const CONTEXT = {
     actor: { userId: 'admin', role: 'ADMIN' as const },
@@ -86,73 +77,11 @@ describe('PrismaCatalogRepository with SQLite', () => {
   }
 
   beforeAll(async () => {
-    directory = await mkdtemp(
-      join(tmpdir(), 'marketplate-catalog-persistence-'),
-    );
-    const databaseUrl = `file:${join(directory, 'test.db').replaceAll('\\', '/')}`;
-    vi.stubEnv('DATABASE_URL', databaseUrl);
-    const connection = await new PrismaBetterSqlite3({
-      url: databaseUrl,
-    }).connect();
-    try {
-      const migrations = new URL(
-        '../../../../../prisma/migrations/',
-        import.meta.url,
-      );
-      for (const entry of (await readdir(migrations, { withFileTypes: true }))
-        .filter((item) => item.isDirectory())
-        .sort((left, right) => left.name.localeCompare(right.name))) {
-        if (entry.name === '20261028000000_complete_catalog') {
-          await connection.executeScript(`
-            INSERT INTO "CatalogCategory" ("id", "name", "slug")
-            VALUES ('legacy-category', 'Legacy', 'legacy');
-            INSERT INTO "CatalogProduct"
-              ("id", "categoryId", "name", "slug", "status", "version", "updatedAt", "publishedAt")
-            VALUES
-              ('legacy-active', 'legacy-category', 'Cà phê ĐẶC BIỆT', 'legacy-active', 'PUBLISHED', 7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-              ('legacy-inactive', 'legacy-category', 'Legacy inactive', 'legacy-inactive', 'DRAFT', 3, CURRENT_TIMESTAMP, NULL);
-            INSERT INTO "CatalogVariant"
-              ("id", "productId", "sku", "name", "priceAmount", "isActive")
-            VALUES
-              ('legacy-low', 'legacy-active', 'LEGACY-LOW', 'Low', 150, true),
-              ('legacy-high', 'legacy-active', 'LEGACY-HIGH', 'High', 300, true),
-              ('legacy-zero', 'legacy-active', 'LEGACY-ZERO', 'Inactive zero', 0, false),
-              ('legacy-only-inactive', 'legacy-inactive', 'LEGACY-INACTIVE', 'Inactive', 100, false);
-          `);
-        }
-        await connection.executeScript(
-          await readFile(
-            new URL(`${entry.name}/migration.sql`, migrations),
-            'utf8',
-          ),
-        );
-      }
-    } finally {
-      await connection.dispose();
-    }
+    database = await createTestDatabase();
+    vi.stubEnv('DATABASE_URL', database.url);
     prisma = new PrismaService();
     await prisma.$connect();
     repository = new PrismaCatalogRepository(prisma);
-    const legacyProduct = await repository.findProductById('legacy-active');
-    const legacyCategory = await repository.findCategoryById('legacy-category');
-    const legacyPrices = await prisma.catalogProduct.findMany({
-      where: { id: { in: ['legacy-active', 'legacy-inactive'] } },
-      orderBy: { id: 'asc' },
-      select: { minPriceAmount: true },
-    });
-    migratedLegacy = {
-      categoryVersion: legacyCategory!.version,
-      images: legacyProduct!.images,
-      attributes: legacyProduct!.variants[0].attributes,
-      productVersion: legacyProduct!.version,
-      prices: legacyPrices.map((row) => row.minPriceAmount),
-      search: (
-        await prisma.catalogProduct.findUniqueOrThrow({
-          where: { id: 'legacy-active' },
-        })
-      ).searchText,
-      variantOrder: legacyProduct!.variants.map((row) => row.id),
-    };
   });
 
   beforeEach(async () => {
@@ -191,30 +120,7 @@ describe('PrismaCatalogRepository with SQLite', () => {
   afterAll(async () => {
     await prisma?.$disconnect();
     vi.unstubAllEnvs();
-    if (directory) {
-      const target = resolve(directory);
-      if (
-        !target.startsWith(resolve(tmpdir()) + sep) ||
-        !target.includes('marketplate-catalog-persistence-')
-      ) {
-        throw new Error(
-          'Refusing to remove a directory outside the test workspace',
-        );
-      }
-      await rm(target, { recursive: true, force: true });
-    }
-  });
-
-  it('backfills old catalog rows without changing product revisions or treating inactive zero prices as active', () => {
-    expect(migratedLegacy).toEqual({
-      categoryVersion: 0,
-      images: [],
-      attributes: {},
-      productVersion: 7,
-      prices: [150, null],
-      search: 'ca phe dac biet legacy-active',
-      variantOrder: ['legacy-low', 'legacy-high', 'legacy-zero'],
-    });
+    await database?.drop();
   });
 
   it('prevents category cycles under concurrent reparenting and refuses to delete a parent', async () => {
@@ -488,12 +394,14 @@ describe('PrismaCatalogRepository with SQLite', () => {
       }),
       CONTEXT,
     );
-    await prisma.$executeRawUnsafe(
-      'CREATE TABLE "_CatalogWriteProbe" ("variantId" TEXT NOT NULL)',
-    );
-    await prisma.$executeRawUnsafe(
-      'CREATE TRIGGER "_CatalogWriteTrigger" AFTER UPDATE ON "CatalogVariant" BEGIN INSERT INTO "_CatalogWriteProbe" ("variantId") VALUES (NEW."id"); END',
-    );
+    await database.sql(`
+      CREATE TABLE "_CatalogWriteProbe" ("variantId" TEXT NOT NULL);
+      CREATE FUNCTION "_catalog_write_probe"() RETURNS trigger AS $$
+      BEGIN INSERT INTO "_CatalogWriteProbe" ("variantId") VALUES (NEW."id"); RETURN NEW; END
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER "_CatalogWriteTrigger" AFTER UPDATE ON "CatalogVariant"
+        FOR EACH ROW EXECUTE FUNCTION "_catalog_write_probe"();
+    `);
     try {
       const renamed = await repository.saveProduct(
         { ...before, name: 'Only the name changed' },
@@ -531,8 +439,11 @@ describe('PrismaCatalogRepository with SQLite', () => {
       });
       expect(edited.version).toBe(2);
     } finally {
-      await prisma.$executeRawUnsafe('DROP TRIGGER "_CatalogWriteTrigger"');
-      await prisma.$executeRawUnsafe('DROP TABLE "_CatalogWriteProbe"');
+      await database.sql(`
+        DROP TRIGGER "_CatalogWriteTrigger" ON "CatalogVariant";
+        DROP FUNCTION "_catalog_write_probe"();
+        DROP TABLE "_CatalogWriteProbe";
+      `);
     }
   });
 
@@ -1021,7 +932,7 @@ describe('PrismaCatalogRepository with SQLite', () => {
     expect(stored?.version).toBe(1);
   });
 
-  it('checks aggregate versions across independent SQLite connections', async () => {
+  it('checks aggregate versions across independent database connections', async () => {
     const before = await repository.createProduct(
       product('independent-connections', {
         variants: [variant('shared-variant')],
