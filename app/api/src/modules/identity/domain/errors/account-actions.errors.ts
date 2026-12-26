@@ -22,6 +22,14 @@ export class InvalidEmailChangeError extends Error {
   }
 }
 
+export class EmailChangeTooSoonError extends Error {
+  readonly code = 'EMAIL_CHANGE_TOO_SOON';
+  constructor() {
+    super('Bạn vừa yêu cầu đổi email. Hãy đợi 1 phút rồi thử lại');
+    this.name = 'EmailChangeTooSoonError';
+  }
+}
+
 export class InvalidAccountPasswordError extends Error {
   readonly code = 'INVALID_ACCOUNT_PASSWORD';
   constructor() {

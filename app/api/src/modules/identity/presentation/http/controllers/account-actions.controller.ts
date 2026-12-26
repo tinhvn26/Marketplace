@@ -1,10 +1,20 @@
-import { Body, Controller, HttpCode, Post, UseFilters } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  Post,
+  UseFilters,
+  UseGuards,
+} from '@nestjs/common';
 import { AccountActionsService } from '../../../application/account-actions/account-actions.service.js';
 import {
   AccountActionTokenRequest,
   AccountEmailRequest,
+  ChangeEmailRequest,
   ResetPasswordRequest,
 } from '../dto/account-actions/account-action.request.js';
+import { CurrentUserId } from '../decorators/current-user-id.decorator.js';
+import { AccessTokenGuard } from '../guards/access-token.guard.js';
 import { AccountActionsExceptionFilter } from '../filters/account-actions-exception.filter.js';
 import { Throttle } from '@nestjs/throttler';
 
@@ -45,6 +55,24 @@ export class AccountActionsController {
   @HttpCode(204)
   async verifyEmail(@Body() body: AccountActionTokenRequest): Promise<void> {
     await this.actions.verifyEmail(body.token);
+  }
+
+  @Post('user/me/change-email')
+  @UseGuards(AccessTokenGuard)
+  @HttpCode(202)
+  async requestEmailChange(
+    @CurrentUserId() userId: string,
+    @Body() body: ChangeEmailRequest,
+  ): Promise<{ message: string }> {
+    await this.actions.requestEmailChange(
+      userId,
+      body.newEmail,
+      body.currentPassword,
+    );
+    return {
+      message:
+        'Đã gửi link xác nhận tới email mới. Email chỉ đổi sau khi bạn bấm link đó',
+    };
   }
 
   @Post('auth/email-change/confirm')

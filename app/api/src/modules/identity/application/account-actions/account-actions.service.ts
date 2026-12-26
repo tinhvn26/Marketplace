@@ -8,7 +8,10 @@ import {
 } from 'node:crypto';
 import type { User } from '../../domain/entities/user.js';
 import { isUserActive } from '../../domain/entities/user.js';
-import { accountActionLifetimeMinutes } from '../../domain/policies/account-action.policy.js';
+import {
+  accountActionLifetimeMinutes,
+  EMAIL_CHANGE_NOTICE_LIFETIME_MS,
+} from '../../domain/policies/account-action.policy.js';
 import {
   isValidEmail,
   isValidPassword,
@@ -23,6 +26,7 @@ import type { PasswordHasher } from '../ports/password-hasher.js';
 import type { AccountActionMessageBuilder } from '../ports/account-action-message-builder.js';
 import type { UserReader } from '../ports/user.repository.js';
 import {
+  EmailChangeTooSoonError,
   IncorrectAccountPasswordError,
   InvalidAccountActionError,
   InvalidAccountPasswordError,
@@ -103,14 +107,16 @@ export class AccountActionsService {
     if (await this.users.findByEmail(emailNormalized)) {
       throw new EmailAlreadyExistsError();
     }
-    await this.queue(user, 'CHANGE_EMAIL', emailNormalized);
+    if (!(await this.queue(user, 'CHANGE_EMAIL', emailNormalized))) {
+      throw new EmailChangeTooSoonError();
+    }
   }
 
   async confirmEmailChange(token: string): Promise<void> {
     await this.actions.changeEmail(this.hashToken(token), new Date());
   }
 
-  private async queue(user: User, purpose: AccountActionPurpose, emailNormalized: string): Promise<void> {
+  private async queue(user: User, purpose: AccountActionPurpose, emailNormalized: string): Promise<boolean> {
     const id = randomUUID();
     const token =
       purpose === 'RESET_PASSWORD'
@@ -119,7 +125,7 @@ export class AccountActionsService {
     const now = new Date();
     const expiryMinutes = accountActionLifetimeMinutes(purpose);
 
-    await this.actions.queue({
+    return this.actions.queue({
       id,
       userId: user.id,
       purpose,
@@ -137,13 +143,19 @@ export class AccountActionsService {
         token,
         expiresInMinutes: expiryMinutes,
       }),
+      ...(purpose === 'CHANGE_EMAIL' && {
+        notice: {
+          ...this.messages.emailChangeNotice(),
+          expiresAt: new Date(now.getTime() + EMAIL_CHANGE_NOTICE_LIFETIME_MS),
+        },
+      }),
     });
   }
 
   private hashResetOtp(id: string, email: string, otp: string): string {
     return createHmac('sha256', this.options.resetOtpSecret)
       .update(
-        JSON.stringify(['marketplate:password-reset:otp:v1', id, email, otp]),
+        JSON.stringify(['marketplace:password-reset:otp:v1', id, email, otp]),
       )
       .digest('hex');
   }

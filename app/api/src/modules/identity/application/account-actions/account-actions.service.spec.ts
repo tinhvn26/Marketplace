@@ -5,6 +5,7 @@ import { EmailAlreadyExistsError } from '../../domain/errors/auth.errors.js';
 import type { UserReader } from '../ports/user.repository.js';
 import type { AccountActionMessageBuilder } from '../ports/account-action-message-builder.js';
 import {
+  EmailChangeTooSoonError,
   IncorrectAccountPasswordError,
   InvalidAccountActionError,
   InvalidAccountPasswordError,
@@ -20,7 +21,7 @@ function challenge(email = 'user@example.com', id = 'action-1') {
     id,
     tokenHash: createHmac('sha256', resetOtpSecret)
       .update(
-        JSON.stringify(['marketplate:password-reset:otp:v1', id, email, otp]),
+        JSON.stringify(['marketplace:password-reset:otp:v1', id, email, otp]),
       )
       .digest('hex'),
   };
@@ -71,6 +72,9 @@ function fixture(overrides: Partial<User> = {}) {
     build: vi
       .fn<AccountActionMessageBuilder['build']>()
       .mockReturnValue(message),
+    emailChangeNotice: vi
+      .fn<AccountActionMessageBuilder['emailChangeNotice']>()
+      .mockReturnValue({ subject: 'Notice subject', text: 'Notice' }),
   } satisfies AccountActionMessageBuilder;
   const service = new AccountActionsService(
     users,
@@ -103,7 +107,7 @@ describe('AccountActionsService', () => {
       createHmac('sha256', resetOtpSecret)
         .update(
           JSON.stringify([
-            'marketplate:password-reset:otp:v1',
+            'marketplace:password-reset:otp:v1',
             input.id,
             'user@example.com',
             sentOtp,
@@ -310,7 +314,21 @@ describe('AccountActionsService', () => {
         emailNormalized: 'new@example.com',
         expectedEmailNormalized: 'user@example.com',
         authVersion: 3,
+        notice: {
+          subject: 'Notice subject',
+          text: 'Notice',
+          expiresAt: expect.any(Date),
+        },
       }),
     );
+  });
+
+  it('does not pretend an email change was sent when it was held back', async () => {
+    const { service, users, actions } = fixture();
+    users.findByEmail.mockResolvedValue(null);
+    actions.queue.mockResolvedValue(false);
+    await expect(
+      service.requestEmailChange('user-1', 'new@example.com', 'password'),
+    ).rejects.toBeInstanceOf(EmailChangeTooSoonError);
   });
 });
