@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { User } from '../../domain/entities/user.js';
-import {
-  EmailAlreadyExistsError,
-  InvalidFullNameError,
-} from '../../domain/errors/auth.errors.js';
+import { InvalidFullNameError } from '../../domain/errors/auth.errors.js';
 import {
   IncorrectPasswordError,
   EmptyProfileUpdateError,
@@ -43,9 +40,6 @@ function setup() {
       .mockResolvedValue(undefined),
     deleteOwnAccount: vi
       .fn<UserProfileRepository['deleteOwnAccount']>()
-      .mockResolvedValue(undefined),
-    changeEmail: vi
-      .fn<UserProfileRepository['changeEmail']>()
       .mockResolvedValue(undefined),
     transaction: vi.fn() as UserProfileRepository['transaction'],
   } satisfies UserProfileRepository;
@@ -160,17 +154,9 @@ describe('UsersService credential changes', () => {
           newPassword: 'new-password',
         }),
       ).rejects.toBeInstanceOf(UserUnavailableError);
-      await expect(
-        service.changeEmail(user.id, {
-          currentPassword: 'password',
-          newEmail: 'new@example.com',
-          sessionId: 'session-id',
-        }),
-      ).rejects.toBeInstanceOf(UserUnavailableError);
       expect(hasher.verify).not.toHaveBeenCalled();
       expect(hasher.hash).not.toHaveBeenCalled();
       expect(repository.changePassword).not.toHaveBeenCalled();
-      expect(repository.changeEmail).not.toHaveBeenCalled();
       expect(repository.deleteOwnAccount).not.toHaveBeenCalled();
     },
   );
@@ -213,75 +199,6 @@ describe('UsersService credential changes', () => {
     },
   );
 
-  it('requires current-password proof before checking or changing the email address', async () => {
-    const { user, repository, hasher, service } = setup();
-    hasher.verify.mockResolvedValue(false);
-    await expect(
-      service.changeEmail(user.id, {
-        currentPassword: 'wrong-password',
-        newEmail: 'new@example.com',
-        sessionId: 'session-id',
-      }),
-    ).rejects.toBeInstanceOf(IncorrectPasswordError);
-    expect(repository.findByEmail).not.toHaveBeenCalled();
-    expect(repository.changeEmail).not.toHaveBeenCalled();
-  });
-
-  it('normalizes an email change and binds the requesting session to the verified credential snapshot', async () => {
-    const { user, repository, hasher, service } = setup();
-    repository.findByEmail.mockResolvedValue(null);
-    await service.changeEmail(user.id, {
-      currentPassword: 'correct-password',
-      newEmail: '  NEW@Example.com  ',
-      sessionId: 'session-to-preserve',
-    });
-    expect(hasher.verify).toHaveBeenCalledWith(
-      'correct-password',
-      user.passwordHash,
-    );
-    expect(repository.findByEmail).toHaveBeenCalledWith('new@example.com');
-    expect(repository.changeEmail).toHaveBeenCalledWith(user.id, {
-      emailNormalized: 'new@example.com',
-      sessionId: 'session-to-preserve',
-      expectedPasswordHash: user.passwordHash,
-      expectedAuthVersion: user.authVersion,
-    });
-    expect(user.emailNormalized).toBe('customer@example.com');
-    expect(user.authVersion).toBe(7);
-  });
-
-  it.each(['not-an-email', '  CUSTOMER@EXAMPLE.COM  '])(
-    'rejects an invalid or unchanged email before reserving it: %s',
-    async (newEmail) => {
-      const { user, repository, service } = setup();
-      await expect(
-        service.changeEmail(user.id, {
-          currentPassword: 'correct-password',
-          newEmail,
-          sessionId: 'session-id',
-        }),
-      ).rejects.toBeInstanceOf(InvalidAccountInputError);
-      expect(repository.findByEmail).not.toHaveBeenCalled();
-      expect(repository.changeEmail).not.toHaveBeenCalled();
-    },
-  );
-
-  it('refuses an email already belonging to another account', async () => {
-    const { user, repository, service } = setup();
-    repository.findByEmail.mockResolvedValue({
-      ...user,
-      id: 'other-user',
-      emailNormalized: 'taken@example.com',
-    });
-    await expect(
-      service.changeEmail(user.id, {
-        currentPassword: 'correct-password',
-        newEmail: 'taken@example.com',
-        sessionId: 'session-id',
-      }),
-    ).rejects.toBeInstanceOf(EmailAlreadyExistsError);
-    expect(repository.changeEmail).not.toHaveBeenCalled();
-  });
 });
 
 describe('UsersService profile changes', () => {

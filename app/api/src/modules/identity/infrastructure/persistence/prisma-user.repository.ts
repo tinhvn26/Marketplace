@@ -243,7 +243,7 @@ export class PrismaUserRepository implements UserRepository {
       ...(query.q
         ? {
             OR: [
-              { fullName: { contains: query.q } },
+              { fullName: { contains: query.q, mode: 'insensitive' } },
               { emailNormalized: { contains: query.q.toLowerCase() } },
             ],
           }
@@ -277,42 +277,6 @@ export class PrismaUserRepository implements UserRepository {
       if (updated.count !== 1) throw new AccountChangedError();
       await revokeUserCredentials(tx, id, now);
     });
-  }
-
-  async changeEmail(id: string, change: CredentialSnapshot & { emailNormalized: string; sessionId: string }): Promise<void> {
-    try {
-      await this.prisma.$transaction(async (tx) => {
-        const user = await this.credentialUser(tx, id, change);
-        const now = new Date();
-        const session = await tx.authSession.updateMany({
-          where: {
-            id: change.sessionId,
-            userId: id,
-            authVersion: change.expectedAuthVersion,
-            revokedAt: null,
-            expiresAt: { gt: now },
-          },
-          data: { authVersion: user.authVersion + 1 },
-        });
-        if (session.count !== 1) throw new AccountChangedError();
-        const updated = await tx.user.updateMany({
-          where: this.credentialCondition(id, change),
-          data: {
-            emailNormalized: change.emailNormalized,
-            emailVerifiedAt: null,
-            authVersion: { increment: 1 },
-            updatedAt: now,
-          },
-        });
-        if (updated.count !== 1) throw new AccountChangedError();
-        await revokeUserCredentials(tx, id, now, change.sessionId);
-      });
-    } catch (error) {
-      if (isUniqueConstraintError(error)) {
-        throw new EmailAlreadyExistsError();
-      }
-      throw error;
-    }
   }
 
   async deleteOwnAccount(id: string, snapshot: CredentialSnapshot): Promise<void> {
@@ -382,13 +346,8 @@ export class PrismaUserRepository implements UserRepository {
     });
   }
 
-  private async lockUser(
-    tx: Prisma.TransactionClient,
-    id: string,
-  ): Promise<void> {
-    await tx.$executeRaw`
-      UPDATE "User" SET "authVersion" = "authVersion" WHERE "id" = ${id}
-    `;
+  private async lockUser(tx: Prisma.TransactionClient, id: string): Promise<void> {
+    await tx.$executeRaw`UPDATE "User" SET "authVersion" = "authVersion" WHERE "id" = ${id}`;
   }
 
   private credentialCondition(id: string, snapshot: CredentialSnapshot) {

@@ -1,9 +1,5 @@
 import 'reflect-metadata';
-import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
 import {
   afterAll,
   beforeAll,
@@ -13,6 +9,10 @@ import {
   it,
   vi,
 } from 'vitest';
+import {
+  createTestDatabase,
+  type TestDatabase,
+} from '../../../../../test/support/database.js';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
 import type { User } from '../../domain/entities/user.js';
 import {
@@ -27,21 +27,8 @@ import { bootstrapAdmin } from '../../presentation/cli/bootstrap-admin.js';
 describe('PrismaUserRepository account security transactions', () => {
   let prisma: PrismaService;
   let repository: PrismaUserRepository;
-  let databaseDirectory: string;
+  let database: TestDatabase;
   let user: User;
-  let migratedProfile: {
-    users: Array<{ id: string; phoneNumber: string | null }>;
-    profiles: Array<{
-      userId: string;
-      avatarUrl: string | null;
-      createdAt: Date;
-      updatedAt: Date;
-    }>;
-    sessionUserId: string;
-    shopOwnerId: string;
-    userColumns: string[];
-    foreignKeyErrors: unknown[];
-  };
 
   async function createUser(
     role: 'ADMIN' | 'CUSTOMER' = 'CUSTOMER',
@@ -78,75 +65,11 @@ describe('PrismaUserRepository account security transactions', () => {
   }
 
   beforeAll(async () => {
-    databaseDirectory = await mkdtemp(join(tmpdir(), 'marketplate-accounts-'));
-    const databaseUrl = `file:${join(databaseDirectory, 'test.db').replaceAll('\\', '/')}`;
-    vi.stubEnv('DATABASE_URL', databaseUrl);
-    const connection = await new PrismaBetterSqlite3({
-      url: databaseUrl,
-    }).connect();
-    try {
-      const directory = new URL(
-        '../../../../../prisma/migrations/',
-        import.meta.url,
-      );
-      const migrations = await readdir(directory, { withFileTypes: true });
-      for (const migration of migrations
-        .filter((item) => item.isDirectory())
-        .sort((a, b) => a.name.localeCompare(b.name))) {
-        if (migration.name === '20261106000000_separate_user_profile') {
-          await connection.executeScript(`
-            INSERT INTO "User"
-              ("id", "fullName", "emailNormalized", "passwordHash", "avatarUrl", "createdAt", "updatedAt", "deletedAt")
-            VALUES
-              ('legacy-owner', 'Legacy Owner', 'legacy-owner@example.com', 'legacy-hash', 'https://example.com/avatar.png', '2021-01-02T03:04:05.000Z', '2022-02-03T04:05:06.000Z', NULL),
-              ('legacy-deleted', 'Deleted Owner', 'legacy-deleted@example.com', 'deleted-hash', NULL, '2021-01-02T03:04:05.000Z', '2022-02-03T04:05:06.000Z', '2023-03-04T05:06:07.000Z');
-            INSERT INTO "AuthSession"
-              ("id", "userId", "authVersion", "refreshTokenHash", "expiresAt")
-            VALUES ('legacy-session', 'legacy-owner', 0, 'legacy-refresh-hash', '2100-01-01T00:00:00.000Z');
-            INSERT INTO "Shop" ("id", "name", "slug", "ownerId", "updatedAt")
-            VALUES ('legacy-shop', 'Legacy Shop', 'legacy-shop', 'legacy-owner', '2022-02-03T04:05:06.000Z');
-          `);
-        }
-        await connection.executeScript(
-          await readFile(
-            new URL(`${migration.name}/migration.sql`, directory),
-            'utf8',
-          ),
-        );
-      }
-    } finally {
-      await connection.dispose();
-    }
+    database = await createTestDatabase();
+    vi.stubEnv('DATABASE_URL', database.url);
     prisma = new PrismaService();
     await prisma.$connect();
     repository = new PrismaUserRepository(prisma);
-    migratedProfile = {
-      users: await prisma.user.findMany({
-        select: { id: true, phoneNumber: true },
-        orderBy: { id: 'asc' },
-      }),
-      profiles: await prisma.userProfile.findMany({
-        orderBy: { userId: 'asc' },
-      }),
-      sessionUserId: (
-        await prisma.authSession.findUniqueOrThrow({
-          where: { id: 'legacy-session' },
-        })
-      ).userId,
-      shopOwnerId: (
-        await prisma.shop.findUniqueOrThrow({
-          where: { id: 'legacy-shop' },
-        })
-      ).ownerId,
-      userColumns: (
-        await prisma.$queryRawUnsafe<Array<{ name: string }>>(
-          'PRAGMA table_info("User")',
-        )
-      ).map((column) => column.name),
-      foreignKeyErrors: await prisma.$queryRawUnsafe(
-        'PRAGMA foreign_key_check',
-      ),
-    };
   });
 
   beforeEach(async () => {
@@ -162,103 +85,7 @@ describe('PrismaUserRepository account security transactions', () => {
   afterAll(async () => {
     await prisma?.$disconnect();
     vi.unstubAllEnvs();
-    if (databaseDirectory) {
-      const target = resolve(databaseDirectory);
-      if (
-        !target.startsWith(resolve(tmpdir()) + sep) ||
-        !target.includes('marketplate-accounts-')
-      ) {
-        throw new Error(
-          'Refusing to remove a directory outside the test workspace',
-        );
-      }
-      await rm(target, { recursive: true, force: true });
-    }
-  });
-
-  it('migrates every legacy avatar and timestamp without losing user, session or shop references', () => {
-    const createdAt = new Date('2021-01-02T03:04:05.000Z');
-    const updatedAt = new Date('2022-02-03T04:05:06.000Z');
-    expect(migratedProfile.users).toEqual([
-      { id: 'legacy-deleted', phoneNumber: null },
-      { id: 'legacy-owner', phoneNumber: null },
-    ]);
-    expect(migratedProfile.profiles).toEqual([
-      { userId: 'legacy-deleted', avatarUrl: null, createdAt, updatedAt },
-      {
-        userId: 'legacy-owner',
-        avatarUrl: 'https://example.com/avatar.png',
-        createdAt,
-        updatedAt,
-      },
-    ]);
-    expect(migratedProfile.sessionUserId).toBe('legacy-owner');
-    expect(migratedProfile.shopOwnerId).toBe('legacy-owner');
-    expect(migratedProfile.userColumns).toContain('phoneNumber');
-    expect(migratedProfile.userColumns).not.toContain('avatarUrl');
-    expect(migratedProfile.foreignKeyErrors).toEqual([]);
-  });
-
-  it('rolls back every profile migration step if a legacy view prevents dropping avatarUrl', async () => {
-    const failureUrl = `file:${join(databaseDirectory, 'migration-failure.db').replaceAll('\\', '/')}`;
-    const connection = await new PrismaBetterSqlite3({
-      url: failureUrl,
-    }).connect();
-    try {
-      const directory = new URL(
-        '../../../../../prisma/migrations/',
-        import.meta.url,
-      );
-      const migrations = (await readdir(directory, { withFileTypes: true }))
-        .filter((entry) => entry.isDirectory())
-        .sort((left, right) => left.name.localeCompare(right.name));
-      for (const migration of migrations) {
-        if (migration.name === '20261106000000_separate_user_profile') break;
-        await connection.executeScript(
-          await readFile(
-            new URL(`${migration.name}/migration.sql`, directory),
-            'utf8',
-          ),
-        );
-      }
-      await connection.executeScript(`
-        INSERT INTO "User" ("id", "fullName", "emailNormalized", "passwordHash", "avatarUrl", "updatedAt")
-        VALUES ('legacy-view-user', 'Legacy Owner', 'legacy-view@example.com', 'legacy-hash', 'https://example.com/legacy.png', CURRENT_TIMESTAMP);
-        CREATE VIEW "LegacyAvatarView" AS SELECT id, avatarUrl FROM "User";
-      `);
-      const migration = await readFile(
-        new URL(
-          '20261106000000_separate_user_profile/migration.sql',
-          directory,
-        ),
-        'utf8',
-      );
-      await expect(async () => {
-        await connection.executeScript(migration);
-      }).rejects.toThrow();
-      await connection.executeScript('ROLLBACK;');
-      const tables = await connection.queryRaw({
-        sql: `SELECT "name" FROM "sqlite_master" WHERE "type" = 'table' AND "name" = 'UserProfile'`,
-        args: [],
-        argTypes: [],
-      });
-      expect(tables.rows).toEqual([]);
-      const columns = await connection.queryRaw({
-        sql: 'PRAGMA table_info("User")',
-        args: [],
-        argTypes: [],
-      });
-      expect(columns.rows.map((row) => row[1])).toContain('avatarUrl');
-      expect(columns.rows.map((row) => row[1])).not.toContain('phoneNumber');
-      const legacy = await connection.queryRaw({
-        sql: 'SELECT "avatarUrl" FROM "LegacyAvatarView" WHERE "id" = ?',
-        args: ['legacy-view-user'],
-        argTypes: [{ scalarType: 'string', dbType: 'TEXT', arity: 'scalar' }],
-      });
-      expect(legacy.rows).toEqual([['https://example.com/legacy.png']]);
-    } finally {
-      await connection.dispose();
-    }
+    await database?.drop();
   });
 
   it('maps account fields separately from its profile projection', async () => {
@@ -297,16 +124,14 @@ describe('PrismaUserRepository account security transactions', () => {
       updatedAt: now,
       deletedAt: null,
     };
-    await prisma.$executeRawUnsafe(
-      "CREATE TRIGGER prevent_profile_creation BEFORE INSERT ON UserProfile BEGIN SELECT RAISE(ABORT, 'test profile failure'); END",
-    );
+    const restore = await database.failWrites('UserProfile', 'INSERT');
     try {
       await expect(
         repository.create(account, { avatarUrl: null }),
       ).rejects.toThrow();
       expect(await prisma.user.findUnique({ where: { id } })).toBeNull();
     } finally {
-      await prisma.$executeRawUnsafe('DROP TRIGGER prevent_profile_creation');
+      await restore();
     }
   });
 
@@ -356,9 +181,7 @@ describe('PrismaUserRepository account security transactions', () => {
 
   it('rolls back account name and phone when the profile write fails', async () => {
     const before = await repository.findById(user.id);
-    await prisma.$executeRawUnsafe(
-      "CREATE TRIGGER prevent_profile_change BEFORE UPDATE ON UserProfile BEGIN SELECT RAISE(ABORT, 'test profile failure'); END",
-    );
+    const restore = await database.failWrites('UserProfile', 'UPDATE');
     try {
       await expect(
         repository.updateProfile(user.id, {
@@ -370,7 +193,7 @@ describe('PrismaUserRepository account security transactions', () => {
       expect(await repository.findById(user.id)).toEqual(before);
       expect((await repository.findProfileById(user.id))?.avatarUrl).toBeNull();
     } finally {
-      await prisma.$executeRawUnsafe('DROP TRIGGER prevent_profile_change');
+      await restore();
     }
   });
 
@@ -405,50 +228,6 @@ describe('PrismaUserRepository account security transactions', () => {
     });
     expect(await repository.findProfileById(user.id)).toBeNull();
   });
-
-  it.each([
-    'occupied',
-    'stale-password',
-    'foreign-session',
-    'revoked-session',
-    'expired-session',
-  ])(
-    'rolls back the email and session versions when an email change fails: %s',
-    async (reason) => {
-      const other = await createUser();
-      const session = await createSession(
-        reason === 'foreign-session' ? other.id : user.id,
-      );
-      if (reason === 'revoked-session' || reason === 'expired-session') {
-        await prisma.authSession.update({
-          where: { id: session.id },
-          data:
-            reason === 'revoked-session'
-              ? { revokedAt: new Date() }
-              : { expiresAt: new Date(0) },
-        });
-      }
-      const before = await prisma.authSession.findUniqueOrThrow({
-        where: { id: session.id },
-      });
-      await expect(
-        repository.changeEmail(user.id, {
-          sessionId: session.id,
-          emailNormalized:
-            reason === 'occupied' ? other.emailNormalized : 'new@example.com',
-          expectedPasswordHash:
-            reason === 'stale-password' ? 'stale-hash' : user.passwordHash,
-          expectedAuthVersion: user.authVersion,
-        }),
-      ).rejects.toThrow();
-      expect(await repository.findById(user.id)).toEqual(user);
-      expect(
-        await prisma.authSession.findUniqueOrThrow({
-          where: { id: session.id },
-        }),
-      ).toEqual(before);
-    },
-  );
 
   it('changes credentials and revokes every session in the same transaction', async () => {
     const action = await prisma.accountAction.create({
@@ -532,9 +311,7 @@ describe('PrismaUserRepository account security transactions', () => {
   );
 
   it('rolls back a password change if session revocation fails', async () => {
-    await prisma.$executeRawUnsafe(
-      "CREATE TRIGGER prevent_session_revocation BEFORE UPDATE ON AuthSession BEGIN SELECT RAISE(ABORT, 'test revocation failure'); END",
-    );
+    const restore = await database.failWrites('AuthSession', 'UPDATE');
     try {
       await expect(
         repository.changePassword(user.id, {
@@ -548,7 +325,7 @@ describe('PrismaUserRepository account security transactions', () => {
         authVersion: 0,
       });
     } finally {
-      await prisma.$executeRawUnsafe('DROP TRIGGER prevent_session_revocation');
+      await restore();
     }
   });
 

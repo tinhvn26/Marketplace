@@ -12,7 +12,6 @@ import {
 } from '@nestjs/common';
 import { UsersService } from '../../../application/users/users.service.js';
 import { CurrentUserId } from '../decorators/current-user-id.decorator.js';
-import { CurrentSessionId } from '../decorators/current-session-id.decorator.js';
 import { UpdateProfileDto } from '../dto/users/update-profile.request.js';
 import { ChangePasswordRequest } from '../dto/users/change-password.request.js';
 import { DeleteAccountRequest } from '../dto/users/delete-account.request.js';
@@ -22,7 +21,6 @@ import {
 } from '../dto/users/user-profile.response.js';
 import { UsersExceptionFilter } from '../filters/users-exception.filter.js';
 import { AccessTokenGuard } from '../guards/access-token.guard.js';
-import { ChangeEmailRequest } from '../dto/account-actions/account-action.request.js';
 import { Throttle } from '@nestjs/throttler';
 
 @Controller('user')
@@ -63,21 +61,6 @@ export class UsersController {
     await this.usersService.changePassword(userId, {
       currentPassword: request.currentPassword,
       newPassword: request.newPassword,
-    });
-  }
-
-  @Post('me/change-email')
-  @Throttle({ default: { limit: 5, ttl: 15 * 60_000 } })
-  @HttpCode(HttpStatus.NO_CONTENT)
-  async changeEmail(
-    @CurrentUserId() userId: string,
-    @CurrentSessionId() sessionId: string,
-    @Body() request: ChangeEmailRequest,
-  ): Promise<void> {
-    await this.usersService.changeEmail(userId, {
-      sessionId,
-      currentPassword: request.currentPassword,
-      newEmail: request.newEmail,
     });
   }
 

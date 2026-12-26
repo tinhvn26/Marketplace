@@ -54,7 +54,6 @@ export interface UserProfileReader {
 export interface UserProfileRepository extends UserReader, UserProfileReader, UserTransactions {
   updateProfile(id: string, changes: UpdateProfileInput): Promise<UserProfileRecord | null>;
   changePassword(id: string, change: CredentialSnapshot & { passwordHash: string }): Promise<void>;
-  changeEmail(id: string, change: CredentialSnapshot & { emailNormalized: string; sessionId: string }): Promise<void>;
   deleteOwnAccount(id: string, snapshot: CredentialSnapshot): Promise<void>;
 }
 

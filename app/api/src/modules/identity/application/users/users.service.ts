@@ -1,7 +1,4 @@
-import {
-  EmailAlreadyExistsError,
-  InvalidFullNameError,
-} from '../../domain/errors/auth.errors.js';
+import { InvalidFullNameError } from '../../domain/errors/auth.errors.js';
 import {
   EmptyProfileUpdateError,
   IncorrectPasswordError,
@@ -13,7 +10,6 @@ import type { UserProfileRepository } from '../ports/user.repository.js';
 import { isUserActive } from '../../domain/entities/user.js';
 import {
   isValidCurrentPassword,
-  isValidEmail,
   isValidFullName,
   isValidPassword,
   isValidPhoneNumber,
@@ -61,17 +57,13 @@ export class UsersService {
 
     if (input.avatarUrl !== undefined) {
       if (!isValidAvatarUrl(input.avatarUrl)) {
-        throw new InvalidAccountInputError(
-          'URL ảnh đại diện phải là URL HTTP hoặc HTTPS',
-        );
+        throw new InvalidAccountInputError('URL ảnh đại diện phải là URL HTTP hoặc HTTPS');
       }
       changes.avatarUrl = input.avatarUrl;
     }
     if (input.phoneNumber !== undefined) {
       if (!isValidPhoneNumber(input.phoneNumber)) {
-        throw new InvalidAccountInputError(
-          'Số điện thoại phải có từ 7 đến 15 chữ số, có thể bắt đầu bằng +',
-        );
+        throw new InvalidAccountInputError('Số điện thoại phải có từ 7 đến 15 chữ số, có thể bắt đầu bằng +');
       }
       changes.phoneNumber = input.phoneNumber?.trim() ?? null;
     }
@@ -87,46 +79,17 @@ export class UsersService {
 
   async changePassword(userId: string, input: { currentPassword: string; newPassword: string }): Promise<void> {
     if (!isValidPassword(input.newPassword)) {
-      throw new InvalidAccountInputError(
-        'Mật khẩu mới phải có từ 8 đến 128 ký tự',
-      );
+      throw new InvalidAccountInputError('Mật khẩu mới phải có từ 8 đến 128 ký tự');
     }
     const user = await this.verifyCurrentPassword(userId, input.currentPassword);
     if (input.currentPassword === input.newPassword) {
-      throw new InvalidAccountInputError(
-        'Mật khẩu mới phải khác mật khẩu hiện tại',
-      );
+      throw new InvalidAccountInputError('Mật khẩu mới phải khác mật khẩu hiện tại');
     }
     const passwordHash = await this.passwordHasher.hash(input.newPassword);
     await this.userRepository.changePassword(userId, {
       expectedPasswordHash: user.passwordHash,
       expectedAuthVersion: user.authVersion,
       passwordHash,
-    });
-  }
-
-  async changeEmail(userId: string, input: { currentPassword: string; newEmail: string; sessionId: string }): Promise<void> {
-    const user = await this.verifyCurrentPassword(userId, input.currentPassword);
-    const emailNormalized =
-      typeof input.newEmail === 'string'
-        ? input.newEmail.trim().toLowerCase()
-        : '';
-    if (!isValidEmail(emailNormalized)) {
-      throw new InvalidAccountInputError('Email mới phải là địa chỉ email hợp lệ');
-    }
-    if (emailNormalized === user.emailNormalized) {
-      throw new InvalidAccountInputError(
-        'Email mới phải khác email hiện tại',
-      );
-    }
-    if (await this.userRepository.findByEmail(emailNormalized)) {
-      throw new EmailAlreadyExistsError();
-    }
-    await this.userRepository.changeEmail(userId, {
-      emailNormalized,
-      sessionId: input.sessionId,
-      expectedPasswordHash: user.passwordHash,
-      expectedAuthVersion: user.authVersion,
     });
   }
 
