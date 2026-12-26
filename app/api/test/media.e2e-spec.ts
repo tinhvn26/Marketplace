@@ -30,7 +30,7 @@ interface UploadedAsset {
 }
 
 describe('Media upload, image delivery and usage protection', () => {
-  const temporaryPrefix = 'marketplate-media-e2e-';
+  const temporaryPrefix = 'marketplace-media-e2e-';
   let test: IdentityTestApp;
   let directory: string;
   let owner: { id: string; token: string };

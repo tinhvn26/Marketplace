@@ -15,7 +15,7 @@ describe('LocalMediaStorage', () => {
 
   beforeAll(async () => {
     directory = await mkdtemp(
-      join(tmpdir(), 'marketplate-media-storage-test-'),
+      join(tmpdir(), 'marketplace-media-storage-test-'),
     );
     storage = new LocalMediaStorage(directory);
   });
@@ -24,7 +24,7 @@ describe('LocalMediaStorage', () => {
     const target = resolve(directory);
     if (
       !target.startsWith(resolve(tmpdir()) + sep) ||
-      !target.includes('marketplate-media-storage-test-')
+      !target.includes('marketplace-media-storage-test-')
     )
       throw new Error(
         'Refusing to remove a directory outside the test workspace',
