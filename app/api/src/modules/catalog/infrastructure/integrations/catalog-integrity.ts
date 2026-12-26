@@ -3,33 +3,17 @@ import type { Prisma } from '../../../../platform/database/generated/client.js';
 import { findActiveAccount } from '../../../identity/contracts/identity.persistence.js';
 import { bindMediaUsages } from '../../../media/contracts/media.persistence.js';
 import { findShopState } from '../../../shops/contracts/shops.persistence.js';
+import type { CatalogAccessReader } from '../../application/ports/catalog-access.reader.js';
 import type { CatalogMutationContext } from '../../application/ports/catalog-actor.js';
 import type { ProductSnapshot } from '../../domain/entities/product.js';
-import {
-  CatalogConflictError,
-  CatalogNotFoundError,
-} from '../../domain/errors/catalog.errors.js';
+import { CatalogConflictError } from '../../domain/errors/catalog.errors.js';
 
-export async function assertCatalogWrite(
-  tx: Prisma.TransactionClient,
-  context: CatalogMutationContext,
-  shopId?: string | null,
-): Promise<void> {
-  const { actor } = context;
-  if (!(await findActiveAccount(tx, actor)))
-    throw new CatalogNotFoundError('Tài khoản thực hiện không khả dụng');
-  if (context.shopId !== undefined && context.shopId !== shopId)
-    throw new CatalogNotFoundError('Không tìm thấy sản phẩm trong cửa hàng này');
-  if (actor.role !== 'ADMIN' && !context.shopId)
-    throw new CatalogNotFoundError('Cần chỉ định cửa hàng');
-  if (shopId) {
-    const shop = await findShopState(tx, shopId);
-    if (
-      !shop?.sellable ||
-      (actor.role !== 'ADMIN' && shop.ownerId !== actor.userId)
-    )
-      throw new CatalogNotFoundError('Cửa hàng không khả dụng');
-  }
+export function catalogAccess(tx: Prisma.TransactionClient): CatalogAccessReader {
+  return {
+    isActiveAccount: async (actor) =>
+      (await findActiveAccount(tx, actor)) !== null,
+    findShopState: (shopId) => findShopState(tx, shopId),
+  };
 }
 
 export async function syncCatalogMedia(
