@@ -1,14 +1,32 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '../../../../platform/database/generated/client.js';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
 import type { CatalogPurchasingReader } from '../../application/ports/catalog-purchasing.reader.js';
+import type {
+  CatalogListings,
+  VariantListing,
+} from '../../contracts/catalog-listings.api.js';
 import type { CatalogVariants } from '../../contracts/catalog-variants.api.js';
-import { sellableShopWhere } from '../../../shops/contracts/shops.persistence.js';
+import {
+  findShopNames,
+  sellableShopWhere,
+} from '../../../shops/contracts/shops.persistence.js';
 import { coverImageUrl } from '../../domain/value-objects/product-image.js';
 import { persistedImages } from './catalog-persistence.shared.js';
 
+const purchasable = {
+  isActive: true,
+  priceAmount: { gt: 0 },
+  currency: 'VND',
+  product: {
+    status: 'PUBLISHED',
+    OR: [{ shopId: null }, { shop: sellableShopWhere }],
+  },
+} satisfies Prisma.CatalogVariantWhereInput;
+
 @Injectable()
 export class PrismaCatalogPurchasingReader
-  implements CatalogPurchasingReader, CatalogVariants
+  implements CatalogPurchasingReader, CatalogVariants, CatalogListings
 {
   constructor(private readonly prisma: PrismaService) {}
 
@@ -23,19 +41,51 @@ export class PrismaCatalogPurchasingReader
     }));
   }
 
+  async findListings(ids: readonly string[]): Promise<VariantListing[]> {
+    const id = { in: [...ids] };
+    const [rows, sold] = await this.prisma.$transaction([
+      this.prisma.catalogVariant.findMany({
+        where: { id },
+        select: {
+          id: true,
+          name: true,
+          priceAmount: true,
+          images: true,
+          product: {
+            select: { slug: true, name: true, shopId: true, images: true },
+          },
+        },
+      }),
+      this.prisma.catalogVariant.findMany({
+        where: { id, ...purchasable },
+        select: { id: true },
+      }),
+    ]);
+    const available = new Set(sold.map((variant) => variant.id));
+    const shopNames = await findShopNames(
+      this.prisma,
+      rows.flatMap(({ product }) => product.shopId ?? []),
+    );
+    return rows.map(({ product, ...variant }) => ({
+      variantId: variant.id,
+      productSlug: product.slug,
+      productName: product.name,
+      variantName: variant.name,
+      imageUrl: coverImageUrl(
+        persistedImages(variant.images),
+        persistedImages(product.images),
+      ),
+      shopId: product.shopId,
+      shopName: product.shopId && (shopNames.get(product.shopId) ?? null),
+      unitPriceAmount: variant.priceAmount,
+      available: available.has(variant.id),
+    }));
+  }
+
   async findPurchasableVariants(ids: readonly string[]) {
     return this.prisma.$transaction(async (tx) => {
       const rows = await tx.catalogVariant.findMany({
-        where: {
-          id: { in: [...ids] },
-          isActive: true,
-          priceAmount: { gt: 0 },
-          currency: 'VND',
-          product: {
-            status: 'PUBLISHED',
-            OR: [{ shopId: null }, { shop: sellableShopWhere }],
-          },
-        },
+        where: { id: { in: [...ids] }, ...purchasable },
         select: {
           id: true,
           name: true,
