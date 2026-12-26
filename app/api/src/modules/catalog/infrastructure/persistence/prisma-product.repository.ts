@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../../platform/database/prisma.service.js';
-import type { CatalogMutationContext } from '../../application/ports/catalog-actor.js';
 import { Prisma } from '../../../../platform/database/generated/client.js';
 import type {
   ProductSnapshot,
@@ -8,10 +7,8 @@ import type {
 } from '../../domain/entities/product.js';
 import {
   CatalogConflictError,
-  CatalogNotFoundError,
   CatalogVersionConflictError,
 } from '../../domain/errors/catalog.errors.js';
-import { validateVariantsForCategory } from '../../domain/policies/category-attributes.policy.js';
 import { normalizeCatalogSearch } from '../../domain/policies/catalog-search.policy.js';
 import type {
   AdminProductListQuery,
@@ -29,8 +26,6 @@ import {
 } from '../../application/query/catalog-cursor.js';
 import { normalizeProductQuery } from '../../application/shared/catalog-query.policy.js';
 import {
-  assertCatalogWrite,
-  auditCatalog,
   catalogJson,
   syncCatalogMedia,
 } from '../integrations/catalog-integrity.js';
@@ -41,8 +36,6 @@ import {
 import { releaseMediaUsages } from '../../../media/contracts/media.persistence.js';
 import {
   persistedImages,
-  retryCatalogWrite,
-  toCategory,
   toProductSnapshot,
 } from './catalog-persistence.shared.js';
 
@@ -133,7 +126,7 @@ export class PrismaProductRepository {
     };
   }
   private summarySelect(): Prisma.Sql {
-    return Prisma.sql`SELECT p."id", p."categoryId", p."shopId", p."brandId", p."name", p."slug", json_extract(p."images", '$[0]') AS "coverImage", p."minPriceAmount", p."createdAt", p."updatedAt", p."publishedAt" FROM "CatalogProduct" p`;
+    return Prisma.sql`SELECT p."id", p."categoryId", p."shopId", p."brandId", p."name", p."slug", p."images"->0 AS "coverImage", p."minPriceAmount", p."createdAt", p."updatedAt", p."publishedAt" FROM "CatalogProduct" p`;
   }
   private publicOrder(query: ProductListQuery): Prisma.Sql {
     if (query.sort === 'price-asc')
@@ -168,8 +161,7 @@ export class PrismaProductRepository {
     const attributes = Object.entries(query.attributes ?? {});
     if (attributes.length) {
       const tests = attributes.map(
-        ([key, value]) =>
-          Prisma.sql`EXISTS (SELECT 1 FROM json_each(v."attributes") a WHERE a."key" = ${key} AND a."value" = ${value})`,
+        ([key, value]) => Prisma.sql`v."attributes"->>${key} = ${value}`,
       );
       clauses.push(
         Prisma.sql`EXISTS (SELECT 1 FROM "CatalogVariant" v WHERE v."productId" = p."id" AND v."isActive" = true AND ${Prisma.join(tests, ' AND ')})`,
@@ -210,7 +202,9 @@ export class PrismaProductRepository {
       ...(query.minPrice !== undefined || query.maxPrice !== undefined
         ? { minPriceAmount: { gte: query.minPrice, lte: query.maxPrice } }
         : {}),
-      ...(query.q ? { OR: wordStartFilters(normalizeCatalogSearch(query.q)) } : {}),
+      ...(query.q
+        ? { OR: wordStartFilters(normalizeCatalogSearch(query.q)) }
+        : {}),
       ...(attributes.length
         ? {
             variants: {
@@ -218,7 +212,7 @@ export class PrismaProductRepository {
                 isActive: true,
                 AND: attributes.map(([key, value]) => ({
                   attributes: {
-                    path: '$.' + JSON.stringify(key),
+                    path: [key],
                     equals: value,
                   },
                 })),
@@ -239,103 +233,62 @@ export class PrismaProductRepository {
     ]);
     return { items: rows.map((row) => toProductSnapshot(row)), total };
   }
-  async createProduct(
-    product: ProductSnapshot,
-    context: CatalogMutationContext,
-  ): Promise<ProductSnapshot> {
-    return retryCatalogWrite(() =>
-      this.prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`UPDATE "CatalogCategory" SET "version" = "version" WHERE "id" = ${product.categoryId}`;
-        await assertCatalogWrite(tx, context, product.shopId ?? null);
-        await this.validateCategory(tx, product);
-        const { variants, images, ...details } = product;
-        const row = await tx.catalogProduct.create({
-          data: {
-            ...details,
-            shopId: product.shopId ?? null,
-            brandId: product.brandId ?? null,
-            searchText: this.searchText(product),
-            images: catalogJson(images),
-            minPriceAmount: this.startingPrice(variants),
-            variants: {
-              create: variants.map(
-                (
-                  { attributes, images: variantImages, ...variant },
-                  position,
-                ) => ({
-                  ...variant,
-                  position,
-                  attributes: catalogJson(attributes),
-                  images: catalogJson(variantImages ?? []),
-                }),
-              ),
-            },
-          },
+  store(tx: Prisma.TransactionClient) {
+    return {
+      lockProduct: async (id: string): Promise<ProductSnapshot | null> => {
+        await tx.$executeRaw`UPDATE "CatalogProduct" SET "version" = "version" WHERE "id" = ${id}`;
+        const row = await tx.catalogProduct.findUnique({
+          where: { id },
           include: { variants: { orderBy: variantOrder } },
         });
-        await syncCatalogMedia(tx, product);
-        const result = toProductSnapshot(row);
-        await auditCatalog(
-          tx,
-          context,
-          'PRODUCT',
-          row.id,
-          null,
-          result,
-          product.shopId,
-        );
-        return result;
-      }),
-    );
+        return row && toProductSnapshot(row);
+      },
+      hasPendingRevision: async (productId: string): Promise<boolean> =>
+        (await tx.catalogReview.count({
+          where: { productId, status: 'PENDING' },
+        })) > 0,
+      insertProduct: (product: ProductSnapshot) =>
+        this.insertProduct(tx, product),
+      updateProduct: (product: ProductSnapshot, expectedVersion: number) =>
+        this.updateProduct(tx, product, expectedVersion),
+      voidOpenRevisions: (productId: string, note: string) =>
+        this.voidOpenRevisions(tx, productId, note),
+    };
   }
-  async saveProduct(
+  private async insertProduct(
+    tx: Prisma.TransactionClient,
     product: ProductSnapshot,
-    expectedVersion: number,
-    context: CatalogMutationContext,
   ): Promise<ProductSnapshot> {
-    return retryCatalogWrite(() =>
-      this.prisma.$transaction((tx) =>
-        this.persistProductInTransaction(tx, product, expectedVersion, context),
-      ),
-    );
+    const { variants, images, ...details } = product;
+    const row = await tx.catalogProduct.create({
+      data: {
+        ...details,
+        shopId: product.shopId ?? null,
+        brandId: product.brandId ?? null,
+        searchText: this.searchText(product),
+        images: catalogJson(images),
+        minPriceAmount: this.startingPrice(variants),
+        variants: {
+          create: variants.map(
+            ({ attributes, images: variantImages, ...variant }, position) => ({
+              ...variant,
+              position,
+              attributes: catalogJson(attributes),
+              images: catalogJson(variantImages ?? []),
+            }),
+          ),
+        },
+      },
+      include: { variants: { orderBy: variantOrder } },
+    });
+    await syncCatalogMedia(tx, product);
+    return toProductSnapshot(row);
   }
-  async persistProductInTransaction(
+  private async updateProduct(
     tx: Prisma.TransactionClient,
     product: ProductSnapshot,
     expectedVersion: number,
-    context: CatalogMutationContext,
   ): Promise<ProductSnapshot> {
-    await tx.$executeRaw`UPDATE "CatalogProduct" SET "version" = "version" WHERE "id" = ${product.id}`;
-    const before = await tx.catalogProduct.findUnique({
-      where: { id: product.id },
-      include: { variants: { orderBy: variantOrder } },
-    });
-    if (!before) throw new CatalogNotFoundError('Không tìm thấy sản phẩm');
-    if (before.version !== expectedVersion)
-      throw new CatalogVersionConflictError();
-    if ((product.shopId ?? null) !== before.shopId)
-      throw new CatalogConflictError('Không thể đổi cửa hàng của sản phẩm');
-    await assertCatalogWrite(tx, context, before.shopId);
-    if (context && context.actor.role !== 'ADMIN' && context.shopId) {
-      if (
-        await tx.catalogReview.count({
-          where: { productId: product.id, status: 'PENDING' },
-        })
-      )
-        throw new CatalogConflictError(
-          'Hãy rút yêu cầu duyệt đang chờ trước khi thay đổi sản phẩm này',
-        );
-      if (
-        before.status === 'PUBLISHED' &&
-        !['SELLER_ARCHIVE_PRODUCT', 'SELLER_UNPUBLISH_PRODUCT'].includes(
-          context.action,
-        )
-      )
-        throw new CatalogConflictError(
-          'Chỉnh sửa sản phẩm đang bán cần được duyệt',
-        );
-    }
-    await this.validateCategory(tx, product);
     const changed = await tx.catalogProduct.updateMany({
       where: { id: product.id, version: expectedVersion },
       data: {
@@ -354,17 +307,23 @@ export class PrismaProductRepository {
       },
     });
     if (changed.count !== 1) throw new CatalogVersionConflictError();
-    const supplied = new Set(product.variants.map((variant) => variant.id));
-    if (
-      supplied.size !== product.variants.length ||
-      before.variants.some((variant) => !supplied.has(variant.id))
-    )
-      throw new CatalogConflictError(
-        'Hãy tắt biến thể thay vì bỏ mã định danh của chúng',
-      );
-    const existing = new Map(
-      before.variants.map((variant) => [variant.id, variant]),
+    await this.saveVariants(tx, product);
+    await syncCatalogMedia(tx, product);
+    return toProductSnapshot(
+      await tx.catalogProduct.findUniqueOrThrow({
+        where: { id: product.id },
+        include: { variants: { orderBy: variantOrder } },
+      }),
     );
+  }
+  private async saveVariants(
+    tx: Prisma.TransactionClient,
+    product: ProductSnapshot,
+  ): Promise<void> {
+    const rows = await tx.catalogVariant.findMany({
+      where: { productId: product.id },
+    });
+    const existing = new Map(rows.map((variant) => [variant.id, variant]));
     const added = product.variants.filter(
       (variant) => !existing.has(variant.id),
     );
@@ -377,8 +336,6 @@ export class PrismaProductRepository {
       throw new CatalogConflictError('Biến thể thuộc sản phẩm khác');
     for (const [position, variant] of product.variants.entries()) {
       const previous = existing.get(variant.id);
-      if (previous && previous.sku !== variant.sku)
-        throw new CatalogConflictError('Không thể đổi SKU của biến thể');
       const next = {
         sku: variant.sku,
         name: variant.name,
@@ -407,55 +364,24 @@ export class PrismaProductRepository {
           data: next,
         });
     }
-    await syncCatalogMedia(tx, product);
-    const staleReviews = await tx.catalogReview.findMany({
-      where: { productId: product.id, status: { in: ['DRAFT', 'PENDING'] } },
+  }
+  private async voidOpenRevisions(
+    tx: Prisma.TransactionClient,
+    productId: string,
+    note: string,
+  ): Promise<void> {
+    const open = { in: ['DRAFT', 'PENDING'] };
+    const revisions = await tx.catalogReview.findMany({
+      where: { productId, status: open },
       select: { id: true },
     });
-    if (staleReviews.length) {
-      await tx.catalogReview.updateMany({
-        where: {
-          id: { in: staleReviews.map((row) => row.id) },
-          status: { in: ['DRAFT', 'PENDING'] },
-        },
-        data: {
-          status: 'REJECTED',
-          note: 'PRODUCT_CHANGED',
-          version: { increment: 1 },
-        },
-      });
-      await releaseMediaUsages(
-        tx,
-        'CATALOG_REVIEW',
-        staleReviews.map((row) => row.id),
-      );
-    }
-    const result = toProductSnapshot(
-      await tx.catalogProduct.findUniqueOrThrow({
-        where: { id: product.id },
-        include: { variants: { orderBy: variantOrder } },
-      }),
-    );
-    await auditCatalog(
-      tx,
-      context,
-      'PRODUCT',
-      product.id,
-      toProductSnapshot(before),
-      result,
-      before.shopId,
-    );
-    return result;
-  }
-  private async validateCategory(
-    tx: Prisma.TransactionClient,
-    product: ProductSnapshot,
-  ): Promise<void> {
-    const category = await tx.catalogCategory.findUnique({
-      where: { id: product.categoryId },
+    if (!revisions.length) return;
+    const ids = revisions.map((revision) => revision.id);
+    await tx.catalogReview.updateMany({
+      where: { id: { in: ids }, status: open },
+      data: { status: 'REJECTED', note, version: { increment: 1 } },
     });
-    if (!category) throw new CatalogNotFoundError('Không tìm thấy danh mục');
-    validateVariantsForCategory(toCategory(category), product.variants);
+    await releaseMediaUsages(tx, 'CATALOG_REVIEW', ids);
   }
   private searchText(product: ProductSnapshot): string {
     return normalizeCatalogSearch(
@@ -488,5 +414,9 @@ export class PrismaProductRepository {
 }
 
 function wordStartFilters(term: string): Prisma.CatalogProductWhereInput[] {
-  return [{ searchText: { startsWith: term } }, { searchText: { contains: ' ' + term } }, { searchText: { contains: '-' + term } }];
+  return [
+    { searchText: { startsWith: term } },
+    { searchText: { contains: ' ' + term } },
+    { searchText: { contains: '-' + term } },
+  ];
 }
